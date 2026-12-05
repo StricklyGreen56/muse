@@ -10,6 +10,66 @@ import {ONE_HOUR_IN_SECONDS, ONE_MINUTE_IN_SECONDS} from '../utils/constants.js'
 import {parseTime} from '../utils/time.js';
 import getYouTubeID from 'get-youtube-id';
 import {buildAudioFallbackQuery, rankAudioFallbackCandidates} from '../utils/youtube-audio-fallback.js';
+import {execa} from 'execa';
+import {getExecutable} from '../utils/yt-dlp.js';
+
+interface SearchHit {
+  id: string;
+  title?: string;
+  channel?: string;
+}
+
+const UNWANTED_VERSION_WORDS = ['lyrics', 'lyric', 'slowed', 'sped up', 'nightcore', 'reverb', 'live', 'reaction', 'karaoke', 'instrumental', 'cover', 'remix', '8d', 'bass boosted', '1 hour', 'loop'];
+
+/** For Spotify tracks, prefer official audio over lyric videos, live cuts, edits and covers. */
+export const rankSearchHits = (hits: SearchHit[], spotifyQuery?: string): string[] => {
+  if (!spotifyQuery) {
+    return hits.map(hit => hit.id);
+  }
+
+  const wanted = spotifyQuery.toLowerCase();
+  const score = (hit: SearchHit) => {
+    const title = String(hit.title ?? '').toLowerCase();
+    const channel = String(hit.channel ?? '').toLowerCase();
+    let points = 0;
+    if (channel.endsWith(' - topic')) {
+      points += 3;
+    }
+
+    if (title.includes('official audio')) {
+      points += 2;
+    } else if (title.includes('official')) {
+      points += 1;
+    }
+
+    for (const word of UNWANTED_VERSION_WORDS) {
+      if (new RegExp(`\\b${word}\\b`).test(title) && !wanted.includes(word)) {
+        points -= 3;
+      }
+    }
+
+    return points;
+  };
+
+  return hits
+    .map((hit, index) => ({hit, index, points: score(hit)}))
+    .sort((a, b) => (b.points - a.points) || (a.index - b.index))
+    .map(({hit}) => hit.id);
+};
+
+const ytDlpSearchLimit = pLimit(3);
+
+const searchWithYtDlp = async (target: string): Promise<SearchHit[]> => {
+  try {
+    const {stdout} = await execa(getExecutable(), ['--flat-playlist', '-I', '1:5', '--print', '%(id)s|||%(title)s|||%(channel)s', target], {timeout: 30_000});
+    return stdout.split('\n')
+      .map(line => line.trim().split('|||'))
+      .filter(([id]) => /^[\w-]{11}$/.test(id ?? ''))
+      .map(([id, title, channel]) => ({id, title, channel}));
+  } catch {
+    return [];
+  }
+};
 
 interface VideoDetailsResponse {
   id: string;
@@ -62,6 +122,10 @@ interface SearchResponse {
 interface SearchItem {
   id: {
     videoId: string;
+  };
+  snippet?: {
+    title?: string;
+    channelTitle?: string;
   };
 }
 
@@ -337,17 +401,53 @@ export default class {
     }
 
     const params = {searchParams};
-    const {items} = await this.cache.wrap(
-      async () => this.got('search', params).json() as Promise<SearchResponse>,
-      params,
-      {
-        expiresIn: ONE_HOUR_IN_SECONDS,
-      },
-    );
+    // Spotify tracks arrive as: "Song name" "Artist"
+    const isSpotify = /^".*" ".*"$/.test(query.trim());
+    const plain = query.replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
+    let results: SearchHit[] = [];
+    try {
+      const {items} = await this.cache.wrap(
+        async () => this.got('search', params).json() as Promise<SearchResponse>,
+        params,
+        {
+          expiresIn: ONE_HOUR_IN_SECONDS,
+        },
+      );
+      results = (items ?? [])
+        .filter(item => Boolean(item.id?.videoId))
+        .map(item => ({id: item.id.videoId, title: item.snippet?.title, channel: item.snippet?.channelTitle}));
+    } catch (error: unknown) {
+      const status = (error as {response?: {statusCode?: number}})?.response?.statusCode ?? '';
+      console.error(`YouTube API search failed, using yt-dlp instead: ${status} ${error instanceof Error ? error.message : String(error)}`);
+    }
 
-    return items
-      .map(item => item.id.videoId)
-      .filter(Boolean);
+    if (results.length > 0) {
+      return rankSearchHits(results, isSpotify ? plain : undefined);
+    }
+
+    // The API misses some songs (and has a daily search cap). yt-dlp searches like youtube.com does.
+    const music = `https://music.youtube.com/search?q=${encodeURIComponent(plain)}#songs`;
+    const regular = `ytsearch5:${plain}`;
+    const targets = isSpotify ? [music, regular] : [regular, music];
+    const found = await ytDlpSearchLimit(async () => {
+      for (const target of targets) {
+        // eslint-disable-next-line no-await-in-loop
+        const hits = await searchWithYtDlp(target);
+        if (hits.length > 0) {
+          return hits;
+        }
+      }
+
+      return [];
+    });
+
+    if (found.length === 0) {
+      console.error(`yt-dlp fallback found nothing for: ${plain}`);
+      return [];
+    }
+
+    console.log(`yt-dlp fallback found ${found.length} result(s) for: ${plain}`);
+    return rankSearchHits(found, isSpotify ? plain : undefined);
   }
 
   private async getVideosByID(videoIDs: string[]): Promise<VideoDetailsResponse[]> {

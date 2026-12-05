@@ -1,4 +1,6 @@
-import {ChatInputCommandInteraction, GuildMember, GuildTextBasedChannel, escapeMarkdown} from 'discord.js';
+import {ChatInputCommandInteraction, GuildMember, GuildTextBasedChannel, MessageComponentInteraction, escapeMarkdown} from 'discord.js';
+import pLimit from 'p-limit';
+import type {SongMetadata as ResolvedSong} from './player-types.js';
 import {inject, injectable} from 'inversify';
 import shuffle from 'array-shuffle';
 import uniqueSongs from '../utils/unique-songs.js';
@@ -46,6 +48,7 @@ export default class AddQueryToQueue {
 
   public async addToQueue({
     query,
+    queries,
     addToFrontOfQueue,
     shuffleAdditions,
     shouldSplitChapters,
@@ -53,11 +56,13 @@ export default class AddQueryToQueue {
     interaction,
   }: {
     query: string;
+    // Several exact sources (e.g. songs picked from /history), resolved one by one.
+    queries?: string[];
     addToFrontOfQueue: boolean;
     shuffleAdditions: boolean;
     shouldSplitChapters: boolean;
     skipCurrentTrack: boolean;
-    interaction: ChatInputCommandInteraction;
+    interaction: ChatInputCommandInteraction | MessageComponentInteraction;
   }): Promise<void> {
     const guildId = interaction.guild!.id;
     const player = this.playerManager.get(guildId);
@@ -71,7 +76,24 @@ export default class AddQueryToQueue {
 
     const {playlistLimit} = await getGuildSettings(guildId);
 
-    let [newSongs, extraMsg] = await this.getSongs.getSongs(query, playlistLimit, shouldSplitChapters);
+    let newSongs: ResolvedSong[];
+    let extraMsg: string;
+    if (queries && queries.length > 0) {
+      const limit = pLimit(4);
+      const resolved = await Promise.all(queries.map(async q => limit(async () => {
+        try {
+          const [songs] = await this.getSongs.getSongs(q, 1, shouldSplitChapters);
+          return songs.slice(0, 1);
+        } catch {
+          return [];
+        }
+      })));
+      newSongs = resolved.flat();
+      const missing = queries.length - newSongs.length;
+      extraMsg = missing > 0 ? `${missing} song${missing === 1 ? ' is' : 's are'} no longer available` : '';
+    } else {
+      [newSongs, extraMsg] = await this.getSongs.getSongs(query, playlistLimit, shouldSplitChapters);
+    }
 
     if (newSongs.length === 0) {
       throw new Error('no songs found');

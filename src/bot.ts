@@ -1,4 +1,4 @@
-import {Client, Collection, User} from 'discord.js';
+import {Client, Collection, Interaction, StringSelectMenuInteraction, User} from 'discord.js';
 import {inject, injectable} from 'inversify';
 import ora from 'ora';
 import {TYPES} from './types.js';
@@ -36,6 +36,11 @@ const sanitizeErrorForLog = (error: unknown) => {
   return `${name}: ${detail || 'unknown error'}`;
 };
 
+// Test doubles and older interaction types may not implement every type guard.
+const isSelectMenu = (interaction: Interaction): interaction is StringSelectMenuInteraction => (
+  typeof (interaction as {isStringSelectMenu?: unknown}).isStringSelectMenu === 'function' && interaction.isStringSelectMenu()
+);
+
 @injectable()
 export default class {
   private readonly client: Client;
@@ -43,6 +48,7 @@ export default class {
   private readonly shouldRegisterCommandsOnBot: boolean;
   private readonly commandsByName!: Collection<string, Command>;
   private readonly commandsByButtonId!: Collection<string, Command>;
+  private readonly commandsByComponentPrefix: Collection<string, Command> = new Collection();
 
   constructor(@inject(TYPES.Client) client: Client, @inject(TYPES.Config) config: Config) {
     this.client = client;
@@ -67,6 +73,10 @@ export default class {
 
       if (command.slashCommand.name) {
         this.commandsByName.set(command.slashCommand.name, command);
+      }
+
+      if (command.handledComponentPrefix) {
+        this.commandsByComponentPrefix.set(command.handledComponentPrefix, command);
       }
 
       if (command.handledButtonIds) {
@@ -103,6 +113,12 @@ export default class {
           if (command.execute) {
             await command.execute(interaction);
           }
+        } else if ((interaction.isButton() || isSelectMenu(interaction)) && this.commandsByComponentPrefix.has(interaction.customId.split(':')[0])) {
+          if (!interaction.guild) {
+            return;
+          }
+
+          await this.commandsByComponentPrefix.get(interaction.customId.split(':')[0])!.handleComponentInteraction?.(interaction);
         } else if (interaction.isButton()) {
           if (interaction.customId.startsWith(SESSION_BUTTON_PREFIX)) {
             await container.get<SessionPlayer>(TYPES.Services.SessionPlayer).handleButton(interaction);
@@ -138,15 +154,17 @@ export default class {
             ? `/${interaction.commandName}`
             : interaction.isButton()
               ? `button:${interaction.customId}`
-              : interaction.type.toString();
+              : isSelectMenu(interaction)
+                ? `select:${interaction.customId}`
+                : interaction.type.toString();
         console.error(`Discord interaction failed (${interactionName}, guild=${interaction.guildId ?? 'dm'}, channel=${interaction.channelId ?? 'unknown'}, user=${interaction.user.id}): ${sanitizedError}`);
         const userSafeError = new Error(sanitizeErrorDetail(error));
 
         // This can fail if the message was deleted, and we don't want to crash the whole bot
         try {
-          if ((interaction.isCommand() || interaction.isButton()) && (interaction.replied || interaction.deferred)) {
+          if ((interaction.isCommand() || interaction.isButton() || isSelectMenu(interaction)) && (interaction.replied || interaction.deferred)) {
             await interaction.editReply(errorMsg(userSafeError));
-          } else if (interaction.isCommand() || interaction.isButton()) {
+          } else if (interaction.isCommand() || interaction.isButton() || isSelectMenu(interaction)) {
             await interaction.reply({content: errorMsg(userSafeError), ephemeral: true});
           } else if (interaction.isAutocomplete() && !interaction.responded) {
             await interaction.respond([]);
