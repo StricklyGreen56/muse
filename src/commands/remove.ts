@@ -312,11 +312,11 @@ export default class implements Command {
     }
 
     components.push(buttonRow(
-      button(`${PREFIX}:${panelId}:page:${panel.page - 1}`, {emoji: '◀️', disabled: panel.page === 0}),
-      button(`${PREFIX}:${panelId}:page:${panel.page + 1}`, {emoji: '▶️', disabled: panel.page >= pages - 1}),
+      button(`${PREFIX}:${panelId}:page:${panel.page - 1}:prev`, {emoji: '◀️', disabled: panel.page === 0}),
+      button(`${PREFIX}:${panelId}:page:${panel.page + 1}:next`, {emoji: '▶️', disabled: panel.page >= pages - 1}),
       button(`${PREFIX}:${panelId}:mine`, {label: 'Remove my songs', emoji: '🙋', style: ButtonStyle.Danger, disabled: queue.length === 0}),
       button(`${PREFIX}:${panelId}:dupes`, {label: 'Remove duplicates', emoji: '♻️', style: ButtonStyle.Danger, disabled: queue.length === 0}),
-      button(`${PREFIX}:${panelId}:page:${panel.page}`, {emoji: '🔄'}),
+      button(`${PREFIX}:${panelId}:page:${panel.page}:refresh`, {emoji: '🔄'}),
     ));
 
     return {content: notice, embeds: [embed], components, allowedMentions: {parse: []}};

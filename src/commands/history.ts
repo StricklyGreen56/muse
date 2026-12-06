@@ -369,11 +369,11 @@ export default class implements Command {
     }
 
     components.push(buttonRow(
-      button(`${PREFIX}:${panelId}:page:0`, {emoji: '⏮️', disabled: panel.page === 0}),
-      button(`${PREFIX}:${panelId}:page:${panel.page - 1}`, {emoji: '◀️', disabled: panel.page === 0}),
-      button(`${PREFIX}:${panelId}:page:${panel.page}`, {label: `${panel.page + 1} / ${pages}`, emoji: '🔄'}),
-      button(`${PREFIX}:${panelId}:page:${panel.page + 1}`, {emoji: '▶️', disabled: panel.page >= pages - 1}),
-      button(`${PREFIX}:${panelId}:page:${pages - 1}`, {emoji: '⏭️', disabled: panel.page >= pages - 1}),
+      button(`${PREFIX}:${panelId}:page:0:first`, {emoji: '⏮️', disabled: panel.page === 0}),
+      button(`${PREFIX}:${panelId}:page:${panel.page - 1}:prev`, {emoji: '◀️', disabled: panel.page === 0}),
+      button(`${PREFIX}:${panelId}:page:${panel.page}:refresh`, {label: `${panel.page + 1} / ${pages}`, emoji: '🔄'}),
+      button(`${PREFIX}:${panelId}:page:${panel.page + 1}:next`, {emoji: '▶️', disabled: panel.page >= pages - 1}),
+      button(`${PREFIX}:${panelId}:page:${pages - 1}:last`, {emoji: '⏭️', disabled: panel.page >= pages - 1}),
     ));
 
     const actions = [
@@ -450,11 +450,11 @@ export default class implements Command {
     }
 
     components.push(buttonRow(
-      button(`${PREFIX}:${panelId}:page:0`, {emoji: '⏮️', disabled: panel.page === 0}),
-      button(`${PREFIX}:${panelId}:page:${panel.page - 1}`, {emoji: '◀️', disabled: panel.page === 0}),
-      button(`${PREFIX}:${panelId}:page:${panel.page}`, {label: `${panel.page + 1} / ${pages}`, emoji: '🔄'}),
-      button(`${PREFIX}:${panelId}:page:${panel.page + 1}`, {emoji: '▶️', disabled: panel.page >= pages - 1}),
-      button(`${PREFIX}:${panelId}:page:${pages - 1}`, {emoji: '⏭️', disabled: panel.page >= pages - 1}),
+      button(`${PREFIX}:${panelId}:page:0:first`, {emoji: '⏮️', disabled: panel.page === 0}),
+      button(`${PREFIX}:${panelId}:page:${panel.page - 1}:prev`, {emoji: '◀️', disabled: panel.page === 0}),
+      button(`${PREFIX}:${panelId}:page:${panel.page}:refresh`, {label: `${panel.page + 1} / ${pages}`, emoji: '🔄'}),
+      button(`${PREFIX}:${panelId}:page:${panel.page + 1}:next`, {emoji: '▶️', disabled: panel.page >= pages - 1}),
+      button(`${PREFIX}:${panelId}:page:${pages - 1}:last`, {emoji: '⏭️', disabled: panel.page >= pages - 1}),
     ));
 
     return {content: '', embeds: [embed], components, allowedMentions: {parse: []}};
@@ -514,7 +514,7 @@ export default class implements Command {
         button(`${PREFIX}:${panelId}:qtop`, {label: 'Queue top 10', emoji: '🏆', style: ButtonStyle.Success, disabled: stats.plays === 0}),
         button(`${PREFIX}:${panelId}:browse`, {label: 'Browse most played', emoji: '📜', disabled: stats.plays === 0}),
         button(`${PREFIX}:${panelId}:sessions`, {label: 'Sessions', emoji: '🎧'}),
-        button(`${PREFIX}:${panelId}:page:0`, {emoji: '🔄'}),
+        button(`${PREFIX}:${panelId}:page:0:refresh`, {emoji: '🔄'}),
       ),
     ];
 
