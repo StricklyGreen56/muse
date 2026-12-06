@@ -26,6 +26,14 @@ const button = (session: ListeningSessionRecord, action: string, label: string, 
 
 const row = (...buttons: SessionButton[]): SessionRow => ({type: 1, components: buttons});
 
+const panelButton = (customId: string, label: string, disabled = false): SessionButton => ({
+  type: 2,
+  custom_id: customId,
+  label,
+  style: ButtonStyle.Secondary,
+  disabled,
+});
+
 type Track = {title: string; url: string; source: string | MediaSource; offset: number};
 
 /** Display URLs are bounded independently of the original playback source. */
@@ -133,6 +141,10 @@ export const buildSessionMessages = (session: ListeningSessionRecord, player?: P
     components.push(row(
       ...(player.queueSize() > queuePageSize ? [button(session, 'queue', 'View full queue')] : []),
       button(session, 'shuffle', 'Shuffle', {disabled: player.isQueueEmpty()}),
+      // Open private panels from the shared card (handled by /remove and /history).
+      panelButton('rm:open:panel', '🗑️ Remove songs', player.isQueueEmpty()),
+      panelButton('hist:open:songs', '📜 History'),
+      panelButton('hist:open:stats', '📊 Stats'),
     ));
   }
 

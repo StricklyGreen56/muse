@@ -211,14 +211,27 @@ export default class implements Command {
 
   public async handleComponentInteraction(interaction: MessageComponentInteraction): Promise<void> {
     const [, panelId, action, argument] = interaction.customId.split(':');
+    const guild = interaction.guild!;
+    const player = this.playerManager.get(guild.id);
+
+    // "Remove songs" button on the now-playing card: open a private panel for whoever clicked.
+    if (panelId === 'open') {
+      if (player.isQueueEmpty()) {
+        await interaction.reply({content: '🤷 nothing is queued after the current song', ephemeral: true});
+        return;
+      }
+
+      const id = this.panels.create({guildId: guild.id, page: 0, shown: []});
+      await interaction.reply({...this.renderPanel(id, guild), ephemeral: true});
+      return;
+    }
+
     const panel = this.panels.get(panelId);
     if (!panel) {
       await interaction.reply({content: `🚫 ${PANEL_EXPIRED}`, ephemeral: true});
       return;
     }
 
-    const guild = interaction.guild!;
-    const player = this.playerManager.get(guild.id);
     let notice = '';
 
     switch (action) {

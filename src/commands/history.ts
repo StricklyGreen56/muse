@@ -146,6 +146,18 @@ export default class implements Command {
 
   public async handleComponentInteraction(interaction: MessageComponentInteraction): Promise<void> {
     const [, panelId, action, argument] = interaction.customId.split(':');
+
+    // History / Stats buttons on the now-playing card: open a private panel for whoever clicked.
+    if (panelId === 'open') {
+      const guildId = interaction.guild!.id;
+      const id = action === 'stats'
+        ? this.panels.create({kind: 'stats', guildId, period: 'all'})
+        : this.panels.create({kind: 'songs', guildId, period: 'all', sort: 'recent', page: 0, playNext: false, shownKeys: []});
+      await interaction.deferReply({ephemeral: true});
+      await interaction.editReply(await this.render(id, interaction.guild!));
+      return;
+    }
+
     const panel = this.panels.get(panelId);
     if (!panel) {
       await interaction.reply({content: `🚫 ope: ${PANEL_EXPIRED}`, ephemeral: true});
@@ -246,6 +258,12 @@ export default class implements Command {
           });
         }
 
+        break;
+      case 'sessions':
+        nextPanelId = this.panels.create({kind: 'sessions', guildId: panel.guildId, userId: panel.userId, page: 0, shownIds: [], shownLabels: []});
+        break;
+      case 'stats':
+        nextPanelId = this.panels.create({kind: 'stats', guildId: panel.guildId, userId: panel.userId, period: 'all'});
         break;
       case 'back':
         if (panel.kind === 'songs' && panel.backTo && this.panels.get(panel.backTo)) {
@@ -367,6 +385,11 @@ export default class implements Command {
     ];
     if (panel.backTo) {
       actions.push(button(`${PREFIX}:${panelId}:back`, {label: 'Back', emoji: '↩️'}));
+    } else {
+      actions.push(
+        button(`${PREFIX}:${panelId}:sessions`, {label: 'Sessions', emoji: '🎧'}),
+        button(`${PREFIX}:${panelId}:stats`, {label: 'Stats', emoji: '📊'}),
+      );
     }
 
     components.push(buttonRow(...actions));
@@ -489,7 +512,8 @@ export default class implements Command {
       })))),
       buttonRow(
         button(`${PREFIX}:${panelId}:qtop`, {label: 'Queue top 10', emoji: '🏆', style: ButtonStyle.Success, disabled: stats.plays === 0}),
-        button(`${PREFIX}:${panelId}:browse`, {label: 'Browse all, most played first', emoji: '📜', disabled: stats.plays === 0}),
+        button(`${PREFIX}:${panelId}:browse`, {label: 'Browse most played', emoji: '📜', disabled: stats.plays === 0}),
+        button(`${PREFIX}:${panelId}:sessions`, {label: 'Sessions', emoji: '🎧'}),
         button(`${PREFIX}:${panelId}:page:0`, {emoji: '🔄'}),
       ),
     ];
