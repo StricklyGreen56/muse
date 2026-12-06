@@ -116,3 +116,41 @@ describe('remove panel', () => {
     }
   });
 });
+
+describe('control panel', () => {
+  it('has unique stateless buttons that route to real handlers', async () => {
+    const {buildControlPanel} = await import('../src/commands/panel.js');
+    const ids = checkPayload(buildControlPanel() as never);
+    expect(ids).toEqual(['pnl:play', 'pnl:queue', 'rm:open:panel', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats']);
+    const history = new History({} as never);
+    const c = click('hist:open:sessions');
+    await history.handleComponentInteraction(c.interaction as never);
+    expect(checkPayload(c.get()).some(id => id.endsWith(':open'))).toBe(true);
+  });
+
+  it('opens a modal and queues what was typed', async () => {
+    const {default: Panel} = await import('../src/commands/panel.js');
+    const addToQueue = vi.fn(async () => undefined);
+    const panel = new Panel({addToQueue} as never, {get: () => ({getCurrent: () => null})} as never);
+    const showModal = vi.fn(async () => undefined);
+    await panel.handleComponentInteraction({customId: 'pnl:play', showModal, guild} as never);
+    expect(showModal).toHaveBeenCalledWith(expect.objectContaining({custom_id: 'pnl:playmodal'}));
+
+    const reply = vi.fn(async () => undefined);
+    const {Collection} = await import('discord.js');
+    const voiceChannel = {type: 2, members: new Collection([['u1', {id: 'u1'}]])};
+    const voiceGuild = {...guild, channels: {cache: new Collection([['vc', voiceChannel]])}};
+    await panel.handleModalSubmit({
+      customId: 'pnl:playmodal', fields: {getTextInputValue: () => '  lust lil skies '},
+      member: {}, user: {id: 'u1'}, guild: voiceGuild, reply,
+    } as never);
+    expect(addToQueue).toHaveBeenCalledWith(expect.objectContaining({query: 'lust lil skies', addToFrontOfQueue: false}));
+
+    const notInVoice = {...guild, channels: {cache: new Collection()}};
+    await panel.handleModalSubmit({
+      customId: 'pnl:playmodal', fields: {getTextInputValue: () => 'x'},
+      member: {}, user: {id: 'u2'}, guild: notInVoice, reply,
+    } as never);
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({content: '🚫 ope: gotta be in a voice channel'}));
+  });
+});

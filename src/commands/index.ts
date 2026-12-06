@@ -1,5 +1,5 @@
 import {SlashCommandBuilder, SlashCommandSubcommandsOnlyBuilder} from '@discordjs/builders';
-import {AutocompleteInteraction, ButtonInteraction, ChatInputCommandInteraction, MessageComponentInteraction} from 'discord.js';
+import {AutocompleteInteraction, ButtonInteraction, ChatInputCommandInteraction, MessageComponentInteraction, ModalSubmitInteraction} from 'discord.js';
 
 export default interface Command {
   readonly slashCommand: Partial<SlashCommandBuilder | SlashCommandSubcommandsOnlyBuilder> & Pick<SlashCommandBuilder, 'toJSON'>;
@@ -11,5 +11,7 @@ export default interface Command {
   // Buttons and select menus whose custom ID starts with `${prefix}:`.
   readonly handledComponentPrefix?: string;
   handleComponentInteraction?: (interaction: MessageComponentInteraction) => Promise<void>;
+  // Modals whose custom ID starts with `${handledComponentPrefix}:`.
+  handleModalSubmit?: (interaction: ModalSubmitInteraction) => Promise<void>;
   setCommands?: (commands: Command[]) => void;
 }

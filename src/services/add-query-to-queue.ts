@@ -1,4 +1,4 @@
-import {ChatInputCommandInteraction, GuildMember, GuildTextBasedChannel, MessageComponentInteraction, escapeMarkdown} from 'discord.js';
+import {ChatInputCommandInteraction, GuildMember, GuildTextBasedChannel, MessageComponentInteraction, ModalSubmitInteraction, escapeMarkdown} from 'discord.js';
 import pLimit from 'p-limit';
 import type {SongMetadata as ResolvedSong} from './player-types.js';
 import {inject, injectable} from 'inversify';
@@ -62,7 +62,7 @@ export default class AddQueryToQueue {
     shuffleAdditions: boolean;
     shouldSplitChapters: boolean;
     skipCurrentTrack: boolean;
-    interaction: ChatInputCommandInteraction | MessageComponentInteraction;
+    interaction: ChatInputCommandInteraction | MessageComponentInteraction | ModalSubmitInteraction;
   }): Promise<void> {
     const guildId = interaction.guild!.id;
     const player = this.playerManager.get(guildId);

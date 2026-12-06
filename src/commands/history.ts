@@ -152,7 +152,9 @@ export default class implements Command {
       const guildId = interaction.guild!.id;
       const id = action === 'stats'
         ? this.panels.create({kind: 'stats', guildId, period: 'all'})
-        : this.panels.create({kind: 'songs', guildId, period: 'all', sort: 'recent', page: 0, playNext: false, shownKeys: []});
+        : action === 'sessions'
+          ? this.panels.create({kind: 'sessions', guildId, page: 0, shownIds: [], shownLabels: []})
+          : this.panels.create({kind: 'songs', guildId, period: 'all', sort: 'recent', page: 0, playNext: false, shownKeys: []});
       await interaction.deferReply({ephemeral: true});
       await interaction.editReply(await this.render(id, interaction.guild!));
       return;

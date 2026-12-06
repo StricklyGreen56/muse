@@ -1,4 +1,4 @@
-import {Client, Collection, Interaction, StringSelectMenuInteraction, User} from 'discord.js';
+import {Client, Collection, Interaction, ModalSubmitInteraction, StringSelectMenuInteraction, User} from 'discord.js';
 import {inject, injectable} from 'inversify';
 import ora from 'ora';
 import {TYPES} from './types.js';
@@ -39,6 +39,10 @@ const sanitizeErrorForLog = (error: unknown) => {
 // Test doubles and older interaction types may not implement every type guard.
 const isSelectMenu = (interaction: Interaction): interaction is StringSelectMenuInteraction => (
   typeof (interaction as {isStringSelectMenu?: unknown}).isStringSelectMenu === 'function' && interaction.isStringSelectMenu()
+);
+
+const isModal = (interaction: Interaction): interaction is ModalSubmitInteraction => (
+  typeof (interaction as {isModalSubmit?: unknown}).isModalSubmit === 'function' && interaction.isModalSubmit()
 );
 
 @injectable()
@@ -119,6 +123,12 @@ export default class {
           }
 
           await this.commandsByComponentPrefix.get(interaction.customId.split(':')[0])!.handleComponentInteraction?.(interaction);
+        } else if (isModal(interaction) && this.commandsByComponentPrefix.has(interaction.customId.split(':')[0])) {
+          if (!interaction.guild) {
+            return;
+          }
+
+          await this.commandsByComponentPrefix.get(interaction.customId.split(':')[0])!.handleModalSubmit?.(interaction);
         } else if (interaction.isButton()) {
           if (interaction.customId.startsWith(SESSION_BUTTON_PREFIX)) {
             await container.get<SessionPlayer>(TYPES.Services.SessionPlayer).handleButton(interaction);
@@ -156,15 +166,17 @@ export default class {
               ? `button:${interaction.customId}`
               : isSelectMenu(interaction)
                 ? `select:${interaction.customId}`
+                : isModal(interaction)
+                  ? `modal:${interaction.customId}`
                 : interaction.type.toString();
         console.error(`Discord interaction failed (${interactionName}, guild=${interaction.guildId ?? 'dm'}, channel=${interaction.channelId ?? 'unknown'}, user=${interaction.user.id}): ${sanitizedError}`);
         const userSafeError = new Error(sanitizeErrorDetail(error));
 
         // This can fail if the message was deleted, and we don't want to crash the whole bot
         try {
-          if ((interaction.isCommand() || interaction.isButton() || isSelectMenu(interaction)) && (interaction.replied || interaction.deferred)) {
+          if ((interaction.isCommand() || interaction.isButton() || isSelectMenu(interaction) || isModal(interaction)) && (interaction.replied || interaction.deferred)) {
             await interaction.editReply(errorMsg(userSafeError));
-          } else if (interaction.isCommand() || interaction.isButton() || isSelectMenu(interaction)) {
+          } else if (interaction.isCommand() || interaction.isButton() || isSelectMenu(interaction) || isModal(interaction)) {
             await interaction.reply({content: errorMsg(userSafeError), ephemeral: true});
           } else if (interaction.isAutocomplete() && !interaction.responded) {
             await interaction.respond([]);
