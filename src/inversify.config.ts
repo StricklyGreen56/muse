@@ -53,6 +53,7 @@ const container = new Container();
 const intents: GatewayIntentBits[] = [];
 intents.push(GatewayIntentBits.Guilds); // To listen for guildCreate event
 intents.push(GatewayIntentBits.GuildVoiceStates); // To listen for voice state changes (voiceStateUpdate event)
+intents.push(GatewayIntentBits.GuildMessages); // To keep sticky /panel messages at the bottom (no message content needed)
 
 // Bot
 container.bind<Bot>(TYPES.Bot).to(Bot).inSingletonScope();

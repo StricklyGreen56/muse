@@ -1,6 +1,8 @@
 import {
   ButtonStyle,
   ChatInputCommandInteraction,
+  Client,
+  Message,
   ComponentType,
   EmbedBuilder,
   MessageComponentInteraction,
@@ -17,16 +19,20 @@ import PlayerManager from '../managers/player.js';
 import {isUserInVoice} from '../utils/channels.js';
 import {buildQueueEmbed} from '../utils/build-embed.js';
 import {button, buttonRow, UiRow} from '../utils/ui.js';
+import Config from '../services/config.js';
+import StickyPanels from '../services/sticky-panels.js';
+import path from 'node:path';
 
 const PREFIX = 'pnl';
 const PLAY_MODAL_ID = `${PREFIX}:playmodal`;
 const QUERY_INPUT_ID = 'query';
+const PANEL_TITLE = '🎶 Music controls';
 
 /** The pinned control panel: every button is stateless, so it keeps working after restarts. */
 export const buildControlPanel = () => {
   const embed = new EmbedBuilder()
     .setColor(0x1DB954)
-    .setTitle('🎶 Music controls')
+    .setTitle(PANEL_TITLE)
     .setDescription([
       '**➕ Play a song** — type a song name or paste a YouTube / Spotify / SoundCloud link',
       '**📋 Queue** — what\'s playing and what\'s up next',
@@ -58,19 +64,50 @@ export const buildControlPanel = () => {
 export default class implements Command {
   public readonly slashCommand = new SlashCommandBuilder()
     .setName('panel')
-    .setDescription('post a music control panel with buttons in this channel (pin it!)')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild.toString());
+    .setDescription('post a music control panel with buttons in this channel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild.toString())
+    .addBooleanOption(option => option
+      .setName('sticky')
+      .setDescription('keep the panel as the newest message in this channel [default: yes]')
+      .setRequired(false));
 
   public readonly handledComponentPrefix = PREFIX;
+
+  private readonly sticky?: StickyPanels;
 
   constructor(
     @inject(TYPES.Services.AddQueryToQueue) private readonly addQueryToQueue: AddQueryToQueue,
     @inject(TYPES.Managers.Player) private readonly playerManager: PlayerManager,
-  ) {}
+    @inject(TYPES.Client) client?: Client,
+    @inject(TYPES.Config) config?: Config,
+  ) {
+    if (client && config?.DATA_DIR) {
+      this.sticky = new StickyPanels(
+        client,
+        path.join(config.DATA_DIR, 'sticky-panels.json'),
+        () => ({...buildControlPanel(), allowedMentions: {parse: []}}),
+        (message: Message) => message.author.id === client.user?.id && message.embeds[0]?.title === PANEL_TITLE,
+      );
+    }
+  }
 
   public async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    await interaction.reply({...buildControlPanel(), allowedMentions: {parse: []}});
-    await interaction.followUp({content: '👍 Control panel posted. Pin it (right-click → Pin Message) so everyone can find it.', ephemeral: true});
+    const channel = interaction.channel;
+    if (!channel || !('send' in channel)) {
+      throw new Error('run this in a text channel');
+    }
+
+    const sticky = interaction.options.getBoolean('sticky') ?? true;
+    await interaction.deferReply({ephemeral: true});
+    const message = await channel.send({...buildControlPanel(), allowedMentions: {parse: []}});
+
+    if (sticky && this.sticky) {
+      await this.sticky.register(channel.id, message.id);
+      await interaction.editReply('👍 Sticky control panel posted. It moves itself back to the bottom whenever chat pushes it up. Run `/panel sticky:False` to stop that.');
+    } else {
+      await this.sticky?.unregister(channel.id);
+      await interaction.editReply('👍 Control panel posted. Pin it (right-click → Pin Message) so everyone can find it.');
+    }
   }
 
   public async handleComponentInteraction(interaction: MessageComponentInteraction): Promise<void> {
