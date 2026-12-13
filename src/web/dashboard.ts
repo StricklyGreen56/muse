@@ -11,6 +11,7 @@ import type {QueuedSong} from '../services/player-types.js';
 import {findAlternativeVersions} from '../services/youtube-api.js';
 import {aggregateSongs, fetchHistoryEntries, songToQuery} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
+import {memberName, resolveName, warmNames} from '../utils/member-names.js';
 
 interface VoteSkipLike {
   vote(guild: Guild, userId: string): Promise<string>;
@@ -179,12 +180,13 @@ export default class Dashboard {
     const {guild, member} = await this.guildFor(guildId, session.userId);
 
     if (route === 'GET /api/state') {
-      return {body: this.state(guild, member)};
+      return {body: await this.state(guild, member)};
     }
 
     if (route === 'GET /api/history') {
       const entries = await fetchHistoryEntries({guildId: guild.id, search: url.searchParams.get('q') ?? undefined, period: 'all'});
       const songs = aggregateSongs(entries, url.searchParams.get('sort') === 'top' ? 'top' : 'recent').slice(0, 25);
+      await warmNames(guild, songs.map(song => song.lastRequestedBy));
       return {
         body: songs.map(song => ({
           key: song.key,
@@ -193,7 +195,7 @@ export default class Dashboard {
           artist: song.artist,
           plays: song.plays,
           lastPlayed: song.lastPlayed.toISOString(),
-          by: guild.members.cache.get(song.lastRequestedBy)?.displayName ?? 'someone',
+          by: memberName(guild, song.lastRequestedBy),
           art: song.source === 'Youtube' ? proxiedImage(`https://i.ytimg.com/vi/${song.url}/mqdefault.jpg`) : null,
         })),
       };
@@ -220,18 +222,20 @@ export default class Dashboard {
     if (route === 'POST /api/action') {
       const body = await this.body(request) as Record<string, unknown>;
       const message = await this.action(guild, member, body);
-      return {body: {ok: true, message, state: this.state(guild, member)}};
+      return {body: {ok: true, message, state: await this.state(guild, member)}};
     }
 
     throw new HttpError(404, 'not found');
   }
 
-  private state(guild: Guild, member: GuildMember) {
+  private async state(guild: Guild, member: GuildMember) {
     const player = this.playerManager.get(guild.id);
     const current = player.getCurrent();
     const botChannelId = player.voiceConnection?.joinConfig.channelId;
     const channel = botChannelId ? guild.channels.cache.get(botChannelId) as VoiceChannel | undefined : undefined;
-    const name = (id: string) => guild.members.cache.get(id)?.displayName ?? 'someone';
+    const listeners = channel ? [...channel.members.values()].filter(m => !m.user.bot) : [];
+    await warmNames(guild, [current?.requestedBy ?? '', ...player.getQueue().slice(0, 100).map(song => song.requestedBy), ...listeners.map(m => m.id)]);
+    const name = (id: string) => memberName(guild, id);
     const vote = this.voteSkip?.status(guild);
 
     return {
@@ -243,7 +247,7 @@ export default class Dashboard {
       },
       voice: channel ? {
         name: channel.name,
-        listeners: [...channel.members.values()].filter(m => !m.user.bot).map(m => ({id: m.id, name: m.displayName, avatar: proxiedImage(m.displayAvatarURL({size: 64}))})),
+        listeners: listeners.map(m => ({id: m.id, name: name(m.id), avatar: proxiedImage(m.displayAvatarURL({size: 64}))})),
       } : null,
       current: current ? {
         title: current.title,

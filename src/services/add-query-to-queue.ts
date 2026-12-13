@@ -16,6 +16,7 @@ import Config from './config.js';
 import KeyValueCacheProvider from './key-value-cache.js';
 import {ONE_HOUR_IN_SECONDS} from '../utils/constants.js';
 import formatSongReply from '../utils/format-song-reply.js';
+import {resolveName} from '../utils/member-names.js';
 
 const isSameQueueEntry = (capturedId: number | null, currentId: number | null) => (
   capturedId !== null && capturedId === currentId
@@ -253,7 +254,7 @@ export default class AddQueryToQueue {
     }
 
     const title = escapeMarkdown(newSongs[0].title);
-    const name = escapeMarkdown(member.displayName);
+    const name = escapeMarkdown(await resolveName(guild, member.id));
     const content = newSongs.length === 1
       ? formatSongReply(title, 'u betcha, **', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue by ${name} from the dashboard`)
       : formatSongReply(title, 'u betcha, **', `** and ${newSongs.length - 1} other songs were added by ${name} from the dashboard`);

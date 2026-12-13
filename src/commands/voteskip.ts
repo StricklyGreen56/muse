@@ -7,6 +7,7 @@ import PlayerManager from '../managers/player.js';
 import {getSizeWithoutBots} from '../utils/channels.js';
 import type {QueuedSong} from '../services/player-types.js';
 import {truncate} from '../utils/string.js';
+import {resolveName} from '../utils/member-names.js';
 
 const PREFIX = 'vote';
 
@@ -64,7 +65,7 @@ export default class implements Command {
     }
 
     const title = `**${escapeMarkdown(truncate(current.title, 80))}**`;
-    const name = escapeMarkdown(guild.members.cache.get(userId)?.displayName ?? 'someone');
+    const name = escapeMarkdown(await resolveName(guild, userId));
 
     let vote = this.votes.get(guild.id);
     if (vote?.song !== current) {

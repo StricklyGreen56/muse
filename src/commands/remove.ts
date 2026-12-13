@@ -17,6 +17,7 @@ import type {QueuedSong} from '../services/player-types.js';
 import Player from '../services/player.js';
 import PanelStore, {PANEL_EXPIRED} from '../utils/panel-state.js';
 import {truncate} from '../utils/string.js';
+import {memberName, warmNames} from '../utils/member-names.js';
 
 const PREFIX = 'rm';
 const PAGE_SIZE = 25;
@@ -76,7 +77,7 @@ const removePositions = (player: Player, positions: number[]) => {
   }
 };
 
-const displayName = (guild: Guild, userId: string) => guild.members.cache.get(userId)?.displayName ?? 'someone';
+const displayName = (guild: Guild, userId: string) => memberName(guild, userId);
 
 @injectable()
 export default class implements Command {
@@ -147,6 +148,7 @@ export default class implements Command {
       }
 
       const id = this.panels.create({guildId: guild.id, page: 0, shown: []});
+      await warmNames(guild, player.getQueue().map(song => song.requestedBy));
       await interaction.reply({...this.renderPanel(id, guild), ephemeral: true});
       return;
     }
@@ -191,6 +193,7 @@ export default class implements Command {
 
   public async handleAutocompleteInteraction(interaction: AutocompleteInteraction): Promise<void> {
     const player = this.playerManager.get(interaction.guild!.id);
+    await warmNames(interaction.guild!, player.getQueue().slice(0, 50).map(song => song.requestedBy));
     const typed = interaction.options.getFocused().toLowerCase().trim();
     const words = typed.split(/\s+/).filter(Boolean);
 
@@ -222,6 +225,7 @@ export default class implements Command {
       }
 
       const id = this.panels.create({guildId: guild.id, page: 0, shown: []});
+      await warmNames(guild, player.getQueue().map(song => song.requestedBy));
       await interaction.reply({...this.renderPanel(id, guild), ephemeral: true});
       return;
     }
@@ -271,6 +275,7 @@ export default class implements Command {
         break;
     }
 
+    await warmNames(guild, player.getQueue().map(song => song.requestedBy));
     await interaction.update(this.renderPanel(panelId, guild, notice));
   }
 

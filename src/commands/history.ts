@@ -17,6 +17,7 @@ import {getGuildSettings} from '../utils/get-guild-settings.js';
 import PanelStore, {PANEL_EXPIRED} from '../utils/panel-state.js';
 import {truncate} from '../utils/string.js';
 import {button, buttonRow, select, selectRow, UiRow} from '../utils/ui.js';
+import {memberName, warmNames} from '../utils/member-names.js';
 import {
   aggregateSongs,
   computeStats,
@@ -79,7 +80,6 @@ const SORT_CHOICES = (['recent', 'top', 'skipped', 'az'] as HistorySort[]).map(v
 const cleanTitle = (text: string, max = 70) => escapeMarkdown(truncate(text.replace(/[\r\n\t]/g, ' ').trim() || 'Untitled', max)).replace(/[[\]]/g, '');
 const unix = (date: Date) => Math.floor(date.getTime() / 1000);
 const plural = (count: number, word: string) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
-const memberName = (guild: Guild, userId?: string) => (userId ? guild.members.cache.get(userId)?.displayName : undefined) ?? 'someone';
 
 @injectable()
 export default class implements Command {
@@ -333,6 +333,7 @@ export default class implements Command {
     const start = panel.page * SONGS_PER_PAGE;
     const pageSongs = songs.slice(start, start + SONGS_PER_PAGE);
     panel.shownKeys = pageSongs.map(song => song.key);
+    await warmNames(guild, [...pageSongs.map(song => song.lastRequestedBy), panel.userId ?? '']);
     const totalPlays = songs.reduce((sum, song) => sum + song.plays, 0);
 
     const filters = [
@@ -416,6 +417,7 @@ export default class implements Command {
 
   private async renderSessions(panelId: string, panel: SessionsPanel, guild: Guild) {
     const sessions = await fetchSessions(panel.guildId, panel.userId);
+    await warmNames(guild, [panel.userId ?? '']);
     const pages = Math.max(1, Math.ceil(sessions.length / SESSIONS_PER_PAGE));
     panel.page = Math.min(Math.max(panel.page, 0), pages - 1);
     const start = panel.page * SESSIONS_PER_PAGE;
@@ -465,6 +467,7 @@ export default class implements Command {
   private async renderStats(panelId: string, panel: StatsPanel, guild: Guild) {
     const entries = await fetchHistoryEntries({guildId: panel.guildId, userId: panel.userId, period: panel.period});
     const stats = computeStats(entries);
+    await warmNames(guild, [panel.userId ?? '']);
     const who = panel.userId ? memberName(guild, panel.userId) : guild.name;
 
     const embed = new EmbedBuilder()

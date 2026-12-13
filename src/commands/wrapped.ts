@@ -4,6 +4,7 @@ import {injectable} from 'inversify';
 import Command from './index.js';
 import PanelStore, {PANEL_EXPIRED} from '../utils/panel-state.js';
 import {truncate} from '../utils/string.js';
+import {resolveName} from '../utils/member-names.js';
 import {button, buttonRow} from '../utils/ui.js';
 import {
   cleanArtist,
@@ -186,7 +187,7 @@ export default class implements Command {
 
   private async slides(panel: WrappedPanel, guild: Guild) {
     panel.data ??= computeWrapped(await fetchHistoryEntries({guildId: panel.guildId, userId: panel.userId, period: 'all'}), panel.year);
-    const who = panel.userId ? `${guild.members.cache.get(panel.userId)?.displayName ?? 'Your'}'s` : guild.name;
+    const who = panel.userId ? `${await resolveName(guild, panel.userId)}'s` : guild.name;
     return panel.data.stats.plays === 0 ? [] : buildWrappedSlides(panel.data, who, Boolean(panel.userId));
   }
 
