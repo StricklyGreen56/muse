@@ -1,6 +1,7 @@
 // Bundles the dashboard / Discord Activity page into dist/web.
 import {build} from 'esbuild';
-import {copyFile, mkdir} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
 
 await mkdir('dist/web', {recursive: true});
 await build({
@@ -13,6 +14,13 @@ await build({
   outfile: 'dist/web/app.js',
   logLevel: 'warning',
 });
-await copyFile('web/index.html', 'dist/web/index.html');
-await copyFile('web/app.css', 'dist/web/app.css');
+
+// Version the file addresses so no cache (browser, Discord or Cloudflare) can serve an old copy.
+const hash = async file => createHash('sha256').update(await readFile(file)).digest('hex').slice(0, 12);
+const css = await readFile('web/app.css', 'utf8');
+await writeFile('dist/web/app.css', css);
+const html = (await readFile('web/index.html', 'utf8'))
+  .replace('/app.css', `/app.css?v=${await hash('dist/web/app.css')}`)
+  .replace('/app.js', `/app.js?v=${await hash('dist/web/app.js')}`);
+await writeFile('dist/web/index.html', html);
 console.log('Built dashboard into dist/web');

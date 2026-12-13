@@ -603,8 +603,8 @@ export default class Dashboard {
     const body = await readFile(path.join(this.webRoot, file));
     response.writeHead(200, {
       'Content-Type': CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream',
-      // Always check for a newer version, so updates show up as soon as the page is reopened.
-      'Cache-Control': 'no-cache',
+      // The page itself is never cached; its code files have versioned addresses (app.js?v=…).
+      'Cache-Control': file === 'index.html' ? 'no-store' : 'public, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
     });
     response.end(body);
