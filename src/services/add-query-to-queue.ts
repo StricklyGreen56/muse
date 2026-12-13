@@ -17,6 +17,9 @@ import KeyValueCacheProvider from './key-value-cache.js';
 import {ONE_HOUR_IN_SECONDS} from '../utils/constants.js';
 import formatSongReply from '../utils/format-song-reply.js';
 import {resolveName} from '../utils/member-names.js';
+import {prisma} from '../utils/db.js';
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
 
 const isSameQueueEntry = (capturedId: number | null, currentId: number | null) => (
   capturedId !== null && capturedId === currentId
@@ -231,7 +234,12 @@ export default class AddQueryToQueue {
       newSongs = await Promise.all(newSongs.map(this.skipNonMusicSegments.bind(this)));
     }
 
-    const channel = this.dashboardChannel(guild, player.getCurrent()?.addedInChannelId ?? player.listeningSession?.snapshot()?.channelId);
+    const channel = this.dashboardChannel(guild, [
+      player.getCurrent()?.addedInChannelId,
+      player.listeningSession?.snapshot()?.channelId,
+      ...await this.panelChannelIds(guild),
+      await this.lastSessionChannelId(guild),
+    ]);
     if (!channel) {
       throw new Error('I can\'t find a text channel I\'m allowed to post in');
     }
@@ -266,16 +274,38 @@ export default class AddQueryToQueue {
     return {title: newSongs[0].title, count: newSongs.length};
   }
 
-  private dashboardChannel(guild: Guild, preferredId?: string | null): GuildTextBasedChannel | undefined {
+  /** Channels where a sticky /panel lives in this server (where people use the bot). */
+  private async panelChannelIds(guild: Guild): Promise<string[]> {
+    try {
+      const saved = JSON.parse(await readFile(path.join(this.config.DATA_DIR, 'sticky-panels.json'), 'utf8')) as Record<string, string>;
+      return Object.keys(saved).filter(channelId => guild.channels.cache.has(channelId));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Where music was last played in this server. */
+  private async lastSessionChannelId(guild: Guild): Promise<string | undefined> {
+    try {
+      const last = await prisma.listeningSession.findFirst({where: {guildId: guild.id}, orderBy: {startedAt: 'desc'}, select: {channelId: true}});
+      return last?.channelId ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private dashboardChannel(guild: Guild, preferredIds: Array<string | null | undefined>): GuildTextBasedChannel | undefined {
     const me = guild.members.me;
     const canPost = (channel: unknown): channel is GuildTextBasedChannel => {
       const text = channel as GuildTextBasedChannel | undefined;
       return Boolean(text?.isTextBased?.() && me && text.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]));
     };
 
-    const preferred = preferredId ? guild.channels.cache.get(preferredId) : undefined;
-    if (canPost(preferred)) {
-      return preferred;
+    for (const id of preferredIds) {
+      const preferred = id ? guild.channels.cache.get(id) : undefined;
+      if (canPost(preferred)) {
+        return preferred;
+      }
     }
 
     const system = guild.systemChannel;
