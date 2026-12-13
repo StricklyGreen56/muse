@@ -45,6 +45,20 @@ const isModal = (interaction: Interaction): interaction is ModalSubmitInteractio
   typeof (interaction as {isModalSubmit?: unknown}).isModalSubmit === 'function' && interaction.isModalSubmit()
 );
 
+const ENTRY_POINT_COMMAND_TYPE = 4;
+
+/** The app's global Entry Point (Activity Launch) commands, in a form a bulk update accepts. */
+export const keepEntryPointCommands = async (rest: Pick<REST, 'get'>, applicationId: string): Promise<Array<Record<string, unknown>>> => {
+  try {
+    const commands = await rest.get(Routes.applicationCommands(applicationId)) as Array<Record<string, unknown>>;
+    return commands
+      .filter(command => command.type === ENTRY_POINT_COMMAND_TYPE)
+      .map(({id, name, description, type, handler, integration_types, contexts}) => ({id, name, description, type, handler, integration_types, contexts}));
+  } catch {
+    return [];
+  }
+};
+
 @injectable()
 export default class {
   private readonly client: Client;
@@ -168,7 +182,7 @@ export default class {
                 ? `select:${interaction.customId}`
                 : isModal(interaction)
                   ? `modal:${interaction.customId}`
-                : interaction.type.toString();
+                  : interaction.type.toString();
         console.error(`Discord interaction failed (${interactionName}, guild=${interaction.guildId ?? 'dm'}, channel=${interaction.channelId ?? 'unknown'}, user=${interaction.user.id}): ${sanitizedError}`);
         const userSafeError = new Error(sanitizeErrorDetail(error));
 
@@ -209,28 +223,37 @@ export default class {
 
       // Update commands
       const rest = new REST({version: '10'}).setToken(this.config.DISCORD_TOKEN);
-      if (this.shouldRegisterCommandsOnBot) {
-        spinner.text = '📡 updating commands on bot...';
-        await rest.put(
-          Routes.applicationCommands(this.client.user!.id),
-          {body: this.commandsByName.map(command => command.slashCommand.toJSON())},
-        );
-      } else {
-        spinner.text = '📡 updating commands in all guilds...';
+      const applicationId = this.client.user!.id;
+      // Discord adds an Entry Point (Launch) command when Activities are on, and
+      // refuses any bulk update that would drop it, so always send it back.
+      const entryPoints = await keepEntryPointCommands(rest, applicationId);
+      try {
+        if (this.shouldRegisterCommandsOnBot) {
+          spinner.text = '📡 updating commands on bot...';
+          await rest.put(
+            Routes.applicationCommands(applicationId),
+            {body: [...this.commandsByName.map(command => command.slashCommand.toJSON()), ...entryPoints]},
+          );
+        } else {
+          spinner.text = '📡 updating commands in all guilds...';
 
-        await Promise.all([
-          ...this.client.guilds.cache.map(async guild => {
-            await registerCommandsOnGuild({
-              rest,
-              guildId: guild.id,
-              applicationId: this.client.user!.id,
-              commands: this.commandsByName.map(c => c.slashCommand),
-            });
-          }),
-          // Remove commands registered on bot (if they exist)
-          rest.put(Routes.applicationCommands(this.client.user!.id), {body: []}),
-        ],
-        );
+          await Promise.all([
+            ...this.client.guilds.cache.map(async guild => {
+              await registerCommandsOnGuild({
+                rest,
+                guildId: guild.id,
+                applicationId,
+                commands: this.commandsByName.map(c => c.slashCommand),
+              });
+            }),
+            // Remove commands registered on bot (if they exist), keeping the Activity's Launch command
+            rest.put(Routes.applicationCommands(applicationId), {body: entryPoints}),
+          ],
+          );
+        }
+      } catch (error: unknown) {
+        // A rejected command update must not keep the bot from finishing startup.
+        console.error(`Updating slash commands failed: ${sanitizeErrorForLog(error)}`);
       }
 
       this.client.user!.setPresence(presence);
