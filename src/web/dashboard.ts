@@ -10,6 +10,8 @@ import {MediaSource, STATUS} from '../services/player-types.js';
 import type {QueuedSong} from '../services/player-types.js';
 import {cleanSongQuery, findAlternativeVersions} from '../services/youtube-api.js';
 import {cleanArtistName, findLyrics} from '../utils/lyrics.js';
+import type SpotifyCatalog from '../services/spotify-catalog.js';
+import type {CatalogAlbum, CatalogArtist, CatalogTrack} from '../services/spotify-catalog.js';
 import {aggregateSongs, computeWrapped, fetchHistoryEntries, fetchSessions, HistorySong, songToQuery, yearOf} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
 import {memberName, warmNames} from '../utils/member-names.js';
@@ -61,6 +63,16 @@ export const isAllowedImage = (raw: string) => {
   }
 };
 
+/** Turns a /img?u=... address from the page back into the original image URL, if it's one we'd show. */
+const unproxiedImage = (art: unknown) => {
+  if (typeof art !== 'string') {
+    return null;
+  }
+
+  const raw = art.startsWith('/img?') ? new URLSearchParams(art.slice(5)).get('u') ?? '' : art;
+  return isAllowedImage(raw) ? raw : null;
+};
+
 const historyArt = (song: Pick<HistorySong, 'source' | 'url'>) => (song.source === 'Youtube' && /^[\w-]{11}$/.test(song.url) ? proxiedImage(`https://i.ytimg.com/vi/${song.url}/mqdefault.jpg`) : null);
 
 const songLink = (song: QueuedSong) => (song.source === MediaSource.Youtube ? `https://www.youtube.com/watch?v=${song.url}` : (/^https?:/.test(song.url) ? song.url : null));
@@ -87,6 +99,7 @@ export default class Dashboard {
       publicUrl?: string;
       dataDir: string;
       getSongs?: (query: string, limit: number) => Promise<[SongMetadata[], string]>;
+      spotify?: SpotifyCatalog;
     },
   ) {
     this.sessionFile = path.join(options.dataDir, 'dashboard-sessions.json');
@@ -267,6 +280,59 @@ export default class Dashboard {
         mostSkippedDj: data.mostSkippedDj ? {name: memberName(guild, data.mostSkippedDj.userId), percent: Math.round((data.mostSkippedDj.skipped / data.mostSkippedDj.plays) * 100)} : null,
         repeat: data.repeat ? {song: this.historySong(guild, data.repeat.song), day: data.repeat.day, plays: data.repeat.plays} : null,
       }};
+    }
+
+    if (route.startsWith('GET /api/spotify/')) {
+      const {spotify} = this.options;
+      if (!spotify) {
+        throw new HttpError(404, 'Spotify isn\'t set up on this bot');
+      }
+
+      const id = url.searchParams.get('id') ?? '';
+      const validId = /^[A-Za-z\d]{10,40}$/.test(id);
+      const artistOut = (artist: CatalogArtist) => ({...artist, image: proxiedImage(artist.image)});
+      const albumOut = (album: CatalogAlbum) => ({...album, art: proxiedImage(album.art)});
+      const trackOut = (track: CatalogTrack) => ({...track, art: proxiedImage(track.art)});
+      try {
+        if (route === 'GET /api/spotify/search') {
+          const q = (url.searchParams.get('q') ?? '').trim();
+          if (!q) {
+            return {body: {artists: [], albums: []}};
+          }
+
+          const found = await spotify.search(q);
+          return {body: {artists: found.artists.map(artistOut), albums: found.albums.map(albumOut)}};
+        }
+
+        if (route === 'GET /api/spotify/artist') {
+          let artistId = validId ? id : null;
+          if (!artistId) {
+            const name = (url.searchParams.get('name') ?? '').trim();
+            artistId = name ? (await spotify.findArtist(name))?.id ?? null : null;
+          }
+
+          if (!artistId) {
+            return {body: {artist: null, top: [], albums: []}};
+          }
+
+          const page = await spotify.artistPage(artistId);
+          return {body: {artist: artistOut(page.artist), top: page.top.map(trackOut), albums: page.albums.map(albumOut)}};
+        }
+
+        if (route === 'GET /api/spotify/album' && validId) {
+          const {album, tracks} = await spotify.album(id);
+          return {body: {album: albumOut(album), tracks: tracks.map(trackOut)}};
+        }
+      } catch (error: unknown) {
+        if (error instanceof HttpError) {
+          throw error;
+        }
+
+        console.error('Spotify lookup failed:', error);
+        throw new HttpError(502, 'Spotify didn\'t answer, try again in a moment');
+      }
+
+      throw new HttpError(400, 'bad Spotify request');
     }
 
     if (route === 'GET /api/lyrics') {
@@ -633,6 +699,32 @@ export default class Dashboard {
 
         const {added} = await addSongs(playlist.id, [song], member.id);
         return added ? `Saved ${song.title} to ${playlist.name}` : `${song.title} is already in ${playlist.name}`;
+      }
+
+      case 'plSaveMany': {
+        // Save a whole album (or any list of songs) to a playlist; anyone can add.
+        const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
+        const raw = Array.isArray(body.songs) ? body.songs.slice(0, 300) as Array<Record<string, unknown>> : [];
+        const songs = raw
+          .filter(song => typeof song.query === 'string' && /^https?:\/\//.test(song.query))
+          .map(song => ({
+            title: String(song.title ?? 'Untitled').slice(0, 300),
+            artist: String(song.artist ?? '').slice(0, 200),
+            query: String(song.query).slice(0, 1000),
+            source: 'Youtube',
+            length: Number(song.length) || 0,
+            thumbnail: unproxiedImage(song.art),
+          }));
+        if (songs.length === 0) {
+          throw new Error('no songs to save');
+        }
+
+        const {added} = await addSongs(playlist.id, songs, member.id);
+        if (added === 0) {
+          return `Those songs are already in ${playlist.name}`;
+        }
+
+        return added === songs.length ? `Saved ${added === 1 ? songs[0].title : `${added} songs`} to ${playlist.name}` : `Saved ${added} new songs to ${playlist.name} (${songs.length - added} were already there)`;
       }
 
       case 'plRemove': {

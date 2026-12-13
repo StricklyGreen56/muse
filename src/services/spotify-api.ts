@@ -10,6 +10,9 @@ import {QueuedPlaylist} from './player.js';
 export interface SpotifyTrack {
   name: string;
   artist: string;
+  /** Spotify track id, when the source gave one. */
+  id?: string;
+  durationMs?: number;
 }
 
 @injectable()
@@ -89,9 +92,18 @@ export default class {
 
   async getArtist(url: string, playlistLimit: number): Promise<SpotifyTrack[]> {
     const uri = spotifyURI.parse(url) as spotifyURI.Artist;
-    const {body} = await this.spotify.getArtistTopTracks(uri.id, 'US');
+    try {
+      const {body} = await this.spotify.getArtistTopTracks(uri.id, 'US');
+      return this.limitTracks(body.tracks, playlistLimit).map(this.toSpotifyTrack);
+    } catch (error: unknown) {
+      // Spotify removed "top tracks" from the API in Feb 2026; the artist's embed widget still lists them.
+      const embedded = await readSpotifyEmbed('artist', uri.id).catch(() => null);
+      if (!embedded || embedded.tracks.length === 0) {
+        throw error;
+      }
 
-    return this.limitTracks(body.tracks, playlistLimit).map(this.toSpotifyTrack);
+      return embedded.tracks.slice(0, playlistLimit);
+    }
   }
 
   private toSpotifyTrack(track: SpotifyApi.TrackObjectSimplified): SpotifyTrack {
@@ -111,6 +123,8 @@ export default class {
 }
 
 interface EmbedTrack {
+  uri?: string;
+  duration?: number;
   title?: string;
   name?: string;
   subtitle?: string;
@@ -159,6 +173,8 @@ export const parseSpotifyEmbed = (html: string): {title: string; tracks: Spotify
 
   const tracks = (entity.trackList as EmbedTrack[])
     .map(track => ({
+      id: /^spotify:track:([A-Za-z\d]+)$/.exec(track.uri ?? '')?.[1],
+      durationMs: typeof track.duration === 'number' ? track.duration : undefined,
       name: (track.title ?? track.name ?? '').trim(),
       artist: (track.artists?.[0]?.name ?? track.subtitle ?? '').split(/,|\u00a0·\u00a0|·/)[0].replace(/\u00a0/g, ' ').trim(),
     }))
@@ -167,7 +183,7 @@ export const parseSpotifyEmbed = (html: string): {title: string; tracks: Spotify
   return {title: String(entity.name ?? entity.title ?? 'Spotify playlist'), tracks};
 };
 
-export const readSpotifyEmbed = async (type: 'playlist' | 'album', id: string) => {
+export const readSpotifyEmbed = async (type: 'playlist' | 'album' | 'artist', id: string) => {
   if (!/^[A-Za-z\d]+$/.test(id)) {
     return null;
   }

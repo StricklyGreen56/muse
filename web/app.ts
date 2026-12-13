@@ -34,16 +34,23 @@ interface Wrapped {
   mostSkipped: HistorySong | null; mostSkippedDj: {name: string; percent: number} | null; repeat: {song: HistorySong; day: string; plays: number} | null;
 }
 
+interface SpTrack {id: string; query: string; title: string; artist: string; artists: string[]; length: number; explicit: boolean; art: string | null; albumId: string | null; number?: number}
+interface SpAlbum {id: string; name: string; kind: 'Album' | 'Single' | 'EP' | 'Compilation'; year: string; artist: string; artistId: string | null; art: string | null; total: number; url: string}
+interface SpArtist {id: string; name: string; image: string | null; genres: string[]; url: string}
+interface ArtistPage {artist: SpArtist | null; top: SpTrack[]; albums: SpAlbum[]}
+interface ArtistDetail {history: HistorySong[]; spotify: ArtistPage | null; spotifyError: string | null}
+interface AlbumDetail {album: SpAlbum; tracks: SpTrack[]}
+
 /** A song row anywhere on the page, with where it came from (decides its menu). */
 interface Row {
-  query: string; title: string; artist: string; art: string | null; length?: number; sub?: string; col?: string;
+  query: string; title: string; artist: string; art: string | null; length?: number; sub?: string; col?: string; explicit?: boolean;
   ctx: 'queue' | 'playlist' | 'history' | 'search' | 'current';
   position?: number; url?: string; offset?: number; playlistSongId?: string; playing?: boolean;
 }
 
 type View =
   | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'}
-  | {name: 'playlist'; id: string} | {name: 'artist'; id: string} | {name: 'session'; id: string};
+  | {name: 'playlist'; id: string} | {name: 'artist'; id: string; sid?: string} | {name: 'session'; id: string} | {name: 'album'; id: string};
 
 // ---------- state ----------
 
@@ -63,6 +70,9 @@ let topSongs: HistorySong[] = [];
 let detail: unknown = null;
 let searchQuery = '';
 let searchHits: SearchHit[] = [];
+let searchSpotify: {artists: SpArtist[]; albums: SpAlbum[]} = {artists: [], albums: []};
+let topExpanded = false;
+let discTab: 'Album' | 'Single' | 'Compilation' = 'Album';
 let searching = false;
 let lyrics: Lyrics | null = null;
 let wrappedMine = false;
@@ -337,19 +347,51 @@ document.addEventListener('keydown', event => {
 window.addEventListener('blur', closeMenus);
 window.addEventListener('resize', closeMenus);
 
-type SongLike = {query: string; title: string; artist: string; length?: number};
-const saveSongs = async (playlistId: string, songs: SongLike[], quiet = false) => {
-  for (const song of songs) {
-    // eslint-disable-next-line no-await-in-loop
-    await act({action: 'plSave', id: playlistId, query: song.query, title: song.title, artist: song.artist, length: song.length ?? 0}, {quiet});
+type SongLike = {query: string; title: string; artist: string; length?: number; art?: string | null};
+type SongSource = () => SongLike[] | Promise<SongLike[]>;
+const saveSongs = async (playlistId: string, songs: SongLike[], quiet = false) => act({
+  action: 'plSaveMany', id: playlistId,
+  songs: songs.map(song => ({query: song.query, title: song.title, artist: song.artist, length: song.length ?? 0, art: song.art ?? null})),
+}, {quiet});
+
+const gather = async (songs: SongSource) => {
+  try {
+    return await songs();
+  } catch (error: unknown) {
+    toast(`🚫 ${(error as Error).message}`);
+    return [];
   }
 };
 
-const saveToItems = (songs: () => SongLike[]): MenuItem[] => [
-  {label: '+ New playlist', run: () => newPlaylistDialog(songs())},
+const saveToItems = (songs: SongSource): MenuItem[] => [
+  {label: '+ New playlist', run: async () => {
+    const list = await gather(songs);
+    if (list.length) {
+      newPlaylistDialog(list);
+    }
+  }},
   ...(playlists.length ? [{label: '', sep: true}] : []),
-  ...playlists.map(playlist => ({label: playlist.name, run: async () => saveSongs(playlist.id, songs())})),
+  ...playlists.map(playlist => ({label: playlist.name, run: async () => {
+    const list = await gather(songs);
+    if (list.length) {
+      await saveSongs(playlist.id, list);
+    }
+  }})),
 ];
+
+const albumTracks = async (album: SpAlbum) => (await api<AlbumDetail>(g(`/api/spotify/album?id=${album.id}`))).tracks;
+
+function albumMenu(album: SpAlbum): MenuItem[] {
+  return [
+    {label: 'Open', run: () => openView({name: 'album', id: album.id})},
+    {label: 'Add to queue', run: () => act({action: 'add', query: album.url})},
+    {label: 'Play next', run: () => act({action: 'add', query: album.url, playNext: true})},
+    {label: 'Save to playlist', submenu: () => saveToItems(async () => albumTracks(album))},
+    {label: '', sep: true},
+    ...(album.artist ? [{label: 'Go to artist', run: () => openView({name: 'artist', id: album.artist, sid: album.artistId ?? undefined})}] : []),
+    {label: 'Copy link', run: () => copyText(album.url)},
+  ];
+}
 
 function songMenu(row: Row): MenuItem[] {
   const items: MenuItem[] = [];
@@ -440,7 +482,7 @@ function newPlaylistDialog(songs: SongLike[] = [], fromQueue = false) {
       const wanted = name.trim().replace(/\s+/g, ' ').toLowerCase();
       const made = playlists.find(p => p.name.toLowerCase() === wanted);
       if (made) {
-        await saveSongs(made.id, songs);
+        await saveSongs(made.id, songs, true);
       }
     }
 
@@ -512,7 +554,7 @@ function trackList(rows: Row[], {numbered = true, colTitle = 'Added by'} = {}) {
     });
     line.append(
       el('span', {class: 'n'}, numbered ? String(row.position ?? index + 1) : '♪'),
-      el('div', {class: 't-main'}, img(row.art, 't-art'), el('div', {class: 't-text'}, el('span', {class: 't-title'}, row.title), el('span', {class: 't-sub'}, row.sub ?? row.artist))),
+      el('div', {class: 't-main'}, img(row.art, 't-art'), el('div', {class: 't-text'}, el('span', {class: 't-title'}, row.title), el('span', {class: 't-sub'}, row.explicit ? el('span', {class: 'explicit', title: 'Explicit'}, 'E') : null, row.sub ?? row.artist))),
       el('span', {class: 't-col'}, row.col ?? ''),
       el('span', {class: 't-time'}, row.length ? time(row.length) : ''),
       el('button', {class: 'icon more', 'aria-label': `More options for ${row.title}`, onclick: (event: MouseEvent) => open(event)}, svg('more')),
@@ -548,7 +590,19 @@ async function openView(next: View, {keepScroll = false} = {}) {
     if (next.name === 'playlist') {
       detail = await api<PlaylistDetail>(g(`/api/playlist?id=${encodeURIComponent(next.id)}`));
     } else if (next.name === 'artist') {
-      detail = await api<HistorySong[]>(g(`/api/history?artist=${encodeURIComponent(next.id)}&sort=top&limit=200`));
+      if (changed) {
+        topExpanded = false;
+        discTab = 'Album';
+      }
+
+      const spotifyPath = next.sid ? `/api/spotify/artist?id=${next.sid}` : `/api/spotify/artist?name=${encodeURIComponent(next.id)}`;
+      const [history, spotify] = await Promise.all([
+        api<HistorySong[]>(g(`/api/history?artist=${encodeURIComponent(next.id)}&sort=top&limit=200`)).catch(() => []),
+        api<ArtistPage>(g(spotifyPath)).then(page => ({page, error: null}), (error: Error) => ({page: null, error: error.message})),
+      ]);
+      detail = {history, spotify: spotify.page, spotifyError: spotify.error} satisfies ArtistDetail;
+    } else if (next.name === 'album') {
+      detail = await api<AlbumDetail>(g(`/api/spotify/album?id=${encodeURIComponent(next.id)}`));
     } else if (next.name === 'session') {
       if (sessions.length === 0) {
         sessions = await api<Session[]>(g('/api/sessions')).catch(() => []);
@@ -597,6 +651,7 @@ function renderMain(): Node[] {
     case 'lyrics': return [lyricsPage()];
     case 'playlist': return playlistView();
     case 'artist': return artistView();
+    case 'album': return albumView();
     case 'session': return sessionView();
     case 'history': return historyView();
     case 'year': return yearView();
@@ -654,7 +709,12 @@ function searchView(): Node[] {
     }
 
     searching = true;
+    searchSpotify = {artists: [], albums: []};
     renderAll();
+    void api<typeof searchSpotify>(g(`/api/spotify/search?q=${encodeURIComponent(searchQuery)}`)).then(found => {
+      searchSpotify = found;
+      renderAll();
+    }, () => undefined);
     try {
       searchHits = await api<SearchHit[]>(g(`/api/search?q=${encodeURIComponent(searchQuery)}`));
       if (searchHits.length === 0) {
@@ -679,6 +739,12 @@ function searchView(): Node[] {
       el('button', {class: 'pill on', onclick: async () => act({action: 'add', query: searchQuery})}, 'Add to queue'),
       el('button', {class: 'pill', onclick: async () => act({action: 'add', query: searchQuery, playNext: true})}, 'Play next'),
       el('button', {class: 'pill', onclick: async () => act({action: 'plImport', link: searchQuery})}, 'Import as a playlist')) : null,
+    !isLink && searchSpotify.artists.length ? el('h2', {}, 'Artists') : null,
+    !isLink && searchSpotify.artists.length ? el('div', {class: 'cards'}, ...searchSpotify.artists.map(artist => el('button', {class: 'card', onclick: () => openView({name: 'artist', id: artist.name, sid: artist.id})},
+      artist.image ? el('img', {class: 'cover round', src: artist.image, alt: '', loading: 'lazy'}) : el('div', {class: 'cover round', style: `background:${tileColor(artist.name)}`}, artist.name.slice(0, 1)),
+      el('b', {}, artist.name), el('span', {class: 'muted'}, 'Artist')))) : null,
+    !isLink && searchSpotify.albums.length ? el('h2', {}, 'Albums') : null,
+    !isLink && searchSpotify.albums.length ? albumCards(searchSpotify.albums, a => [a.year, a.artist].filter(Boolean).join(' · ')) : null,
     searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist, art: hit.art, ctx: 'search' as const, col: hit.duration})), {colTitle: 'Length'})) : null,
     !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a song or playlist link to add or import it.') : null)];
 }
@@ -716,14 +782,114 @@ function playlistView(): Node[] {
   ];
 }
 
+const spRows = (tracks: SpTrack[], col: (t: SpTrack) => string = t => t.artists.join(', '), numbered = false): Row[] => tracks.map((t, i) => ({
+  query: t.query, title: t.title, artist: t.artist, art: t.art, length: t.length, explicit: t.explicit, ctx: 'search', col: col(t),
+  position: numbered ? (t.number ?? i + 1) : undefined, playing: state?.current?.link === t.query,
+}));
+
+const albumCards = (albums: SpAlbum[], sub: (a: SpAlbum) => string) => el('div', {class: 'cards'}, ...albums.map(album => el('button', {
+  class: 'card', title: `${album.name}: click to open · right-click for more`,
+  onclick: () => openView({name: 'album', id: album.id}),
+  oncontextmenu: (event: MouseEvent) => {
+    event.preventDefault();
+    showMenu(albumMenu(album), event.clientX, event.clientY, album.name);
+  },
+}, img(album.art, 'cover'), el('b', {}, album.name), el('span', {class: 'muted'}, sub(album)))));
+
 function artistView(): Node[] {
-  const songs = (detail as HistorySong[] | null) ?? [];
-  const name = view.name === 'artist' ? view.id : '';
-  const plays = songs.reduce((sum, s) => sum + s.plays, 0);
+  const data = detail as ArtistDetail | null;
+  const history = data?.history ?? [];
+  const page = data?.spotify;
+  const artist = page?.artist;
+  const name = artist?.name ?? (view.name === 'artist' ? view.id : '');
+  const plays = history.reduce((sum, s) => sum + s.plays, 0);
+  const top = page?.top ?? [];
+  const meta = [artist?.genres.join(', '), plays ? `${plural(plays, 'play')} on this server` : ''].filter(Boolean).join(' · ');
+  const art = artist?.image ? el('div', {class: 'hero-art single round'}, el('img', {src: artist.image, alt: ''})) : mosaic([history[0]?.art ?? null], name);
+  const queries = () => (top.length ? top.map(t => t.query) : history.map(s => s.query));
+
+  const sections: Child[] = [];
+  if (top.length) {
+    sections.push(el('h2', {}, 'Popular'), trackList(spRows(top.slice(0, topExpanded ? 10 : 5), t => t.artists.join(', ')), {colTitle: 'Artists'}));
+    if (top.length > 5) {
+      sections.push(el('button', {class: 'pill', style: 'margin:8px 0 0 4px', onclick: () => {
+        topExpanded = !topExpanded;
+        renderAll();
+      }}, topExpanded ? 'Show less' : 'See more'));
+    }
+  }
+
+  const albums = page?.albums ?? [];
+  if (albums.length) {
+    const kinds: Array<[typeof discTab, string, (a: SpAlbum) => boolean]> = [
+      ['Album', 'Albums', a => a.kind === 'Album'],
+      ['Single', 'Singles and EPs', a => a.kind === 'Single' || a.kind === 'EP'],
+      ['Compilation', 'Compilations', a => a.kind === 'Compilation'],
+    ];
+    const available = kinds.filter(([, , test]) => albums.some(test));
+    const active = available.find(([key]) => key === discTab) ?? available[0];
+    sections.push(
+      el('h2', {}, 'Discography'),
+      el('div', {class: 'tabs', role: 'tablist', style: 'padding:0;margin-bottom:14px'}, ...available.map(([key, label]) => el('button', {class: `pill${key === active[0] ? ' on' : ''}`, role: 'tab', 'aria-selected': key === active[0] ? 'true' : 'false', onclick: () => {
+        discTab = key;
+        renderAll();
+      }}, label))),
+      albumCards(albums.filter(active[2]), a => [a.year, a.kind === 'Album' ? '' : a.kind].filter(Boolean).join(' · ')),
+    );
+  }
+
+  if (!page?.artist) {
+    sections.push(el('p', {class: 'empty'}, data?.spotifyError ? `Couldn't reach Spotify: ${data.spotifyError}` : 'Couldn\'t find this artist on Spotify.'));
+  }
+
+  sections.push(el('h2', {}, 'Played on this server'), history.length ? trackList(fromHistory(history, s => plural(s.plays, 'play')), {colTitle: 'Plays'}) : el('p', {class: 'empty'}, 'Nothing by this artist has played here yet.'));
+
   return [
-    hero('Artist', name, `${plural(plays, 'play')} · ${plural(songs.length, 'song')} played here`, mosaic([songs[0]?.art ?? null], name)),
-    playActions(() => songs.map(s => s.query)),
-    el('div', {class: 'section'}, el('h2', {}, 'Played on this server'), songs.length ? trackList(fromHistory(songs, s => plural(s.plays, 'play')), {colTitle: 'Plays'}) : el('p', {class: 'empty'}, 'Nothing by this artist has played here yet.')),
+    hero('Artist', name, meta || ' ', art),
+    playActions(queries, artist ? [iconButton('more', 'Artist options', event => {
+      const r = anchor(event);
+      showMenu([{label: 'Copy Spotify link', run: () => copyText(artist.url)}], r.left, r.bottom + 4, artist.name);
+    })] : []),
+    el('div', {class: 'section'}, ...sections),
+  ];
+}
+
+function albumView(): Node[] {
+  const data = detail as AlbumDetail | null;
+  if (!data) {
+    return [el('p', {class: 'empty section'}, 'That album couldn\'t be loaded.')];
+  }
+
+  const {album, tracks} = data;
+  const total = tracks.reduce((sum, t) => sum + t.length, 0);
+  const songs = (): SongLike[] => tracks.map(t => ({query: t.query, title: t.title, artist: t.artist, length: t.length, art: t.art ?? album.art}));
+  const more = iconButton('more', 'Album options', event => {
+    const r = anchor(event);
+    showMenu([
+      {label: 'Save to playlist', submenu: () => saveToItems(songs)},
+      {label: '', sep: true},
+      ...(album.artist ? [{label: 'Go to artist', run: () => openView({name: 'artist', id: album.artist, sid: album.artistId ?? undefined})}] : []),
+      {label: 'Copy link', run: () => copyText(album.url)},
+    ], r.left, r.bottom + 4, album.name);
+  });
+  const artistLink = el('button', {class: 'link', onclick: () => openView({name: 'artist', id: album.artist, sid: album.artistId ?? undefined})}, album.artist);
+  const header = el('header', {class: 'hero'}, mosaic([album.art], album.name), el('div', {class: 'hero-text'},
+    el('span', {class: 'hero-kind'}, album.kind),
+    el('h1', {}, album.name),
+    el('span', {class: 'hero-meta'}, artistLink, ` · ${[album.year, plural(tracks.length, 'song'), `${Math.round(total / 60)} min`].filter(Boolean).join(' · ')}`)));
+  return [
+    header,
+    el('div', {class: 'actions'},
+      el('button', {class: 'play-big', 'aria-label': 'Add the album to the queue', title: 'Add the album to the queue', onclick: async () => act({action: 'add', query: album.url})}, svg('play', 22, true)),
+      iconButton('shuffle', 'Shuffle into the queue', () => act({action: 'addMany', queries: tracks.map(t => t.query).sort(() => Math.random() - 0.5)})),
+      el('button', {class: 'pill outline', onclick: async () => act({action: 'add', query: album.url, playNext: true})}, 'Play next'),
+      el('button', {class: 'pill outline', onclick: (event: MouseEvent) => {
+        event.stopPropagation();
+        const r = anchor(event);
+        showMenu(saveToItems(songs), r.left, r.bottom + 4, 'Save to playlist');
+      }}, svg('plus', 16), 'Save to playlist'),
+      more),
+    el('div', {class: 'section'}, trackList(spRows(tracks, t => t.artists.join(', '), true), {colTitle: 'Artists'})),
   ];
 }
 
@@ -1075,7 +1241,7 @@ function renderAll() {
   replaceIfChanged('side', regions.side, JSON.stringify([libTab, libFilter, playlists, artists.map(a => a.name + a.plays), sessions.map(x => x.id), recent.map(r => r.key), view]), renderSide);
   // Pages that show live data rebuild when it changes; the rest only when their own data does.
   const live = ['home', 'queue', 'lyrics'].includes(view.name) ? dynamic : JSON.stringify([s.currentKey, s.me.inBotChannel]);
-  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searching, searchQuery, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
+  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
   replaceIfChanged('right', regions.right, dynamic, renderRight);
   replaceIfChanged('bar', regions.bar, JSON.stringify([dynamic, view.name]), renderBar);
   replaceIfChanged('tabbar', regions.tabbar, JSON.stringify([view.name, mobileLibrary]), renderTabbar);

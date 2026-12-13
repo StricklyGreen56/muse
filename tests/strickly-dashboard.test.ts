@@ -80,6 +80,12 @@ const guild = {
   channels: {cache: new Map([['vc', {name: 'General', members: new Collection([['u1', members.get('u1')]])}]])},
 };
 const client = {application: {id: 'app1'}, user: {id: 'app1'}, guilds: {cache: new Map([['g1', guild]])}};
+const catalog = {
+  search: async () => ({artists: [{id: 'art1', name: 'Static Pines', image: 'https://i.scdn.co/image/a', genres: [], url: 'u'}], albums: []}),
+  findArtist: async (name: string) => (name === 'Static Pines' ? {id: 'art1'} : null),
+  artistPage: async () => ({artist: {id: 'art1', name: 'Static Pines', image: null, genres: [], url: 'u'}, top: [], albums: [{id: 'alb1', name: 'Northern Lights', art: 'https://i.scdn.co/image/b'}]}),
+  album: async () => { throw new Error('boom'); },
+};
 const addFromDashboard = vi.fn(async () => ({title: 'Lust', count: 1}));
 const voteSkip = {vote: vi.fn(async () => '🗳️ **Green** voted'), status: () => ({votes: 1, needed: 2, voters: ['u1']})};
 
@@ -101,7 +107,7 @@ beforeAll(async () => {
   }) as typeof fetch;
 
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dash-'));
-  const dashboard = new Dashboard(client as never, {get: () => player} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], '']});
+  const dashboard = new Dashboard(client as never, {get: () => player} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], ''], spotify: catalog as never});
   // static files live next to the compiled server; point at a temp copy
   const webRoot = path.join(dataDir, 'web');
   mkdirSync(webRoot);
@@ -287,5 +293,21 @@ describe('dashboard server', () => {
     pl.playlist.createdBy = 'u1';
     expect((await act({action: 'plRename', id: 'p1', name: ' Boss Music '})).json.message).toBe('Renamed to Boss Music');
     pl.playlist.createdBy = 'u2';
+  });
+
+  it('serves Spotify artist pages and search, and saves whole albums to playlists', async () => {
+    const search = await call('/api/spotify/search?guild=g1&q=static', {session});
+    expect(search.json.artists[0].image).toBe('/img?u=' + encodeURIComponent('https://i.scdn.co/image/a'));
+    expect((await call('/api/spotify/artist?guild=g1&name=Static%20Pines', {session})).json.albums[0].art).toBe('/img?u=' + encodeURIComponent('https://i.scdn.co/image/b'));
+    expect((await call('/api/spotify/artist?guild=g1&name=Nobody', {session})).json).toEqual({artist: null, top: [], albums: []});
+    const failed = await call('/api/spotify/album?guild=g1&id=abcdefghij12', {session});
+    expect(failed.status).toBe(502);
+    expect((await call('/api/spotify/album?guild=g1&id=../../x', {session})).status).toBe(400);
+
+    const saved = await call('/api/action?guild=g1', {session, body: {action: 'plSaveMany', id: 'p1', songs: [
+      {query: 'https://open.spotify.com/track/abc', title: 'One', artist: 'Static Pines', length: 100, art: '/img?u=' + encodeURIComponent('https://i.scdn.co/image/c')},
+      {query: 'javascript:alert(1)', title: 'Bad'},
+    ]}});
+    expect(saved.json.message).toBe('Saved One to Raid Night');
   });
 });

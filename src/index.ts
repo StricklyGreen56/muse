@@ -12,6 +12,8 @@ import PlayerManager from './managers/player.js';
 import AddQueryToQueue from './services/add-query-to-queue.js';
 import Command from './commands/index.js';
 import GetSongs from './services/get-songs.js';
+import SpotifyCatalog from './services/spotify-catalog.js';
+import ThirdParty from './services/third-party.js';
 
 const bot = container.get<Bot>(TYPES.Bot);
 
@@ -48,6 +50,7 @@ const startDashboard = async (config: Config) => {
       publicUrl: process.env.DASHBOARD_URL?.trim().replace(/\/+$/, '') || undefined,
       dataDir: config.DATA_DIR,
       getSongs: async (query, limit) => container.get<GetSongs>(TYPES.Services.GetSongs).getSongs(query, limit, false),
+      spotify: container.isBound(TYPES.ThirdParty) ? new SpotifyCatalog(container.get<ThirdParty>(TYPES.ThirdParty).spotify) : undefined,
     },
   );
   try {
