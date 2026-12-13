@@ -21,17 +21,39 @@ interface SearchHit {
 
 const UNWANTED_VERSION_WORDS = ['lyrics', 'lyric', 'slowed', 'sped up', 'nightcore', 'reverb', 'live', 'reaction', 'karaoke', 'instrumental', 'cover', 'remix', '8d', 'bass boosted', '1 hour', 'loop'];
 
-/** For Spotify tracks, prefer official audio over lyric videos, live cuts, edits and covers. */
-export const rankSearchHits = (hits: SearchHit[], spotifyQuery?: string): string[] => {
-  if (!spotifyQuery) {
-    return hits.map(hit => hit.id);
-  }
+// Censored uploads: skipped for every search unless asked for by name.
+const EDITED_VERSION_WORDS = ['clean', 'clean version', 'radio edit', 'radio version', 'edited', 'censored', 'tv edit', 'kidz bop'];
 
-  const wanted = spotifyQuery.toLowerCase();
+const hasWord = (text: string, word: string) => new RegExp(`\\b${word}\\b`).test(text);
+
+/**
+ * Orders search hits. Every search pushes clean / radio-edit uploads to the
+ * bottom; Spotify tracks also prefer official audio over lyric videos, live
+ * cuts, edits and covers.
+ */
+export const rankSearchHits = (hits: SearchHit[], spotifyQuery?: string, query = spotifyQuery ?? ''): string[] => {
+  const wanted = query.toLowerCase();
   const score = (hit: SearchHit) => {
     const title = String(hit.title ?? '').toLowerCase();
     const channel = String(hit.channel ?? '').toLowerCase();
     let points = 0;
+    for (const word of EDITED_VERSION_WORDS) {
+      if (hasWord(title, word) && !wanted.includes(word)) {
+        points -= 6;
+      }
+    }
+
+    const wantsEdited = EDITED_VERSION_WORDS.some(word => wanted.includes(word));
+    if (wantsEdited && EDITED_VERSION_WORDS.some(word => hasWord(title, word))) {
+      points += 2;
+    } else if (!wantsEdited && (hasWord(title, 'explicit') || hasWord(title, 'uncensored') || hasWord(title, 'dirty'))) {
+      points += 1;
+    }
+
+    if (!spotifyQuery) {
+      return points;
+    }
+
     if (channel.endsWith(' - topic')) {
       points += 3;
     }
@@ -43,7 +65,7 @@ export const rankSearchHits = (hits: SearchHit[], spotifyQuery?: string): string
     }
 
     for (const word of UNWANTED_VERSION_WORDS) {
-      if (new RegExp(`\\b${word}\\b`).test(title) && !wanted.includes(word)) {
+      if (hasWord(title, word) && !wanted.includes(word)) {
         points -= 3;
       }
     }
@@ -422,7 +444,7 @@ export default class {
     }
 
     if (results.length > 0) {
-      return rankSearchHits(results, isSpotify ? plain : undefined);
+      return rankSearchHits(results, isSpotify ? plain : undefined, plain);
     }
 
     // The API misses some songs (and has a daily search cap). yt-dlp searches like youtube.com does.
@@ -447,7 +469,7 @@ export default class {
     }
 
     console.log(`yt-dlp fallback found ${found.length} result(s) for: ${plain}`);
-    return rankSearchHits(found, isSpotify ? plain : undefined);
+    return rankSearchHits(found, isSpotify ? plain : undefined, plain);
   }
 
   private async getVideosByID(videoIDs: string[]): Promise<VideoDetailsResponse[]> {
@@ -511,7 +533,10 @@ export const findAlternativeVersions = async (query: string, excludeId?: string,
   })));
 
   const seen = new Set(excludeId ? [excludeId] : []);
-  return results.flat().filter(hit => {
+  const flat = results.flat();
+  const order = rankSearchHits(flat, undefined, query);
+  flat.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  return flat.filter(hit => {
     if (seen.has(hit.id)) {
       return false;
     }

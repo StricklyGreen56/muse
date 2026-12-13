@@ -97,3 +97,32 @@ model ListeningSessionMessage {
 
   @@id([sessionId, position])
 }
+
+model Playlist {
+  id        String         @id
+  guildId   String
+  name      String
+  createdBy String
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  songs     PlaylistSong[]
+
+  @@unique([guildId, name])
+}
+
+model PlaylistSong {
+  id         String   @id
+  playlistId String
+  position   Int
+  title      String
+  artist     String
+  query      String
+  source     String
+  length     Float
+  thumbnail  String?
+  addedBy    String
+  addedAt    DateTime @default(now())
+  playlist   Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+
+  @@index([playlistId, position])
+}

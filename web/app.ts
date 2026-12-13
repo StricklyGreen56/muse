@@ -13,7 +13,9 @@ interface State {
   queue: Array<{position: number; url: string; offset: number; title: string; artist: string; length: number; art: string | null; requestedBy: Person}>;
   queueSize: number;
 }
-interface Song {query: string; title: string; artist: string; art: string | null; duration?: string; plays?: number; by?: string}
+interface Song {query: string; title: string; artist: string; art: string | null; duration?: string; plays?: number; by?: string; length?: number}
+interface PlaylistInfo {id: string; name: string; songCount: number; by: string; canEdit: boolean}
+interface PlaylistDetail {id: string; name: string; canEdit: boolean; songs: Array<{id: string; title: string; artist: string; length: number; art: string | null; query: string}>}
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const toastBox = document.querySelector<HTMLElement>('#toast')!;
@@ -27,6 +29,10 @@ let searchResults: Song[] = [];
 let history: Song[] = [];
 let searching = false;
 let lastArt = '';
+let playlists: PlaylistInfo[] = [];
+let openPlaylist: PlaylistDetail | null = null;
+let saveTarget = '';
+let confirmDeleteId = '';
 
 // ---------- helpers ----------
 
@@ -110,6 +116,7 @@ const ICONS = {
   skip: 'M5 4l10 8-10 8zM19 5v14',
   shuffle: 'M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5',
   trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14',
+  save: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   plus: 'M12 5v14M5 12h14',
 };
 
@@ -160,6 +167,10 @@ const act = async (body: Record<string, unknown>) => {
     state = result.state;
     stateAt = Date.now();
     toast(result.message);
+    if (String(body.action).startsWith('pl')) {
+      await loadPlaylists();
+    }
+
     render();
   } catch (error: unknown) {
     toast(`🚫 ${(error as Error).message}`);
@@ -188,6 +199,14 @@ const search = async (query: string) => {
 };
 
 // ---------- rendering ----------
+
+const saveButton = (song: Song) => el('button', {
+  class: 'icon ghost',
+  disabled: !saveTarget,
+  'aria-label': `Save ${song.title} to a playlist`,
+  title: saveTarget ? `Save to ${playlists.find(p => p.id === saveTarget)?.name ?? 'playlist'}` : 'Pick a playlist under Playlists first',
+  onclick: async () => act({action: 'plSave', id: saveTarget, query: song.query, title: song.title, artist: song.artist, length: song.length ?? 0}),
+}, svg(ICONS.save));
 
 const songRow = (song: Song, extra: Child) => el('div', {class: 'row'},
   el('img', {src: song.art ?? '', alt: '', loading: 'lazy'}),
@@ -237,7 +256,18 @@ const nowPlaying = (s: State) => {
           disabled: !canControl, 'aria-pressed': vote?.mine ? 'true' : 'false',
           onclick: async () => act({action: 'voteskip'}),
         }, svg(ICONS.skip), ` Vote skip${vote && vote.votes > 0 ? ` ${vote.votes}/${vote.needed}` : ''}`),
-        el('button', {disabled: !canControl || s.queueSize < 2, onclick: async () => act({action: 'shuffle'})}, svg(ICONS.shuffle), ' Shuffle')),
+        el('button', {disabled: !canControl || s.queueSize < 2, onclick: async () => act({action: 'shuffle'})}, svg(ICONS.shuffle), ' Shuffle'),
+        playlists.length > 0 ? (() => {
+          const picker = el('select', {'aria-label': 'Save this song to a playlist'},
+            el('option', {value: ''}, '➕ Save song to…'),
+            ...playlists.map(p => el('option', {value: p.id}, p.name))) as HTMLSelectElement;
+          picker.addEventListener('change', async () => {
+            if (picker.value) {
+              await act({action: 'plSave', id: picker.value});
+            }
+          });
+          return picker;
+        })() : null),
       s.voice ? el('div', {class: 'listeners'},
         el('div', {class: 'faces'}, ...s.voice.listeners.slice(0, 8).map(person => el('img', {src: person.avatar ?? '', alt: person.name, title: person.name}))),
         el('span', {}, `${s.voice.listeners.map(person => person.name).join(', ') || 'Nobody'} in ${s.voice.name}`)) : null,
@@ -270,7 +300,7 @@ const addBox = () => {
       input,
       el('button', {class: 'primary', type: 'submit', disabled: searching}, searching ? 'Searching…' : 'Search'),
       el('label', {class: 'toggle', for: 'playnext'}, toggle, 'Play next')),
-    searchResults.length > 0 ? el('div', {class: 'list', style: 'margin-top:12px'}, ...searchResults.map(song => songRow(song, queueButton(song)))) : null);
+    searchResults.length > 0 ? el('div', {class: 'list', style: 'margin-top:12px'}, ...searchResults.map(song => songRow(song, el('span', {class: 'controls'}, saveButton(song), queueButton(song))))) : null);
 };
 
 const queueCard = (s: State) => el('section', {class: 'card'},
@@ -284,9 +314,102 @@ const queueCard = (s: State) => el('section', {class: 'card'},
       onclick: async () => act({action: 'remove', position: song.position, url: song.url, offset: song.offset}),
     }, svg(ICONS.trash))))));
 
+const playlistCard = () => {
+  const name = el('input', {type: 'text', placeholder: 'New playlist name', 'aria-label': 'New playlist name', maxlength: 50}) as HTMLInputElement;
+  const fromQueue = el('input', {type: 'checkbox', id: 'fromqueue'}) as HTMLInputElement;
+  const create = async (event: Event) => {
+    event.preventDefault();
+    if (name.value.trim()) {
+      await act({action: 'plCreate', name: name.value.trim(), fromQueue: fromQueue.checked});
+    }
+  };
+
+  const target = el('select', {'aria-label': 'Where the save buttons put songs'},
+    el('option', {value: ''}, 'pick a playlist'),
+    ...playlists.map(p => el('option', {value: p.id, ...(p.id === saveTarget ? {selected: true} : {})}, p.name))) as HTMLSelectElement;
+  target.addEventListener('change', () => {
+    saveTarget = target.value;
+    lastSignature = '';
+    render();
+  });
+
+  const rows = playlists.map(p => {
+    const open = openPlaylist?.id === p.id ? openPlaylist : null;
+    return el('div', {},
+      el('div', {class: 'row'},
+        el('div', {class: 't', style: 'cursor:pointer', role: 'button', tabindex: 0, 'aria-expanded': open ? 'true' : 'false', onclick: async () => togglePlaylist(p.id)},
+          el('b', {}, `${open ? '▾' : '▸'} ${p.name}`), el('span', {}, `${p.songCount} song${p.songCount === 1 ? '' : 's'} · by ${p.by}`)),
+        el('span', {class: 'controls'},
+          el('button', {class: 'icon', 'aria-label': `Play ${p.name}`, title: 'Play', disabled: p.songCount === 0, onclick: async () => act({action: 'plPlay', id: p.id, playNext})}, svg(ICONS.play)),
+          el('button', {class: 'icon', 'aria-label': `Shuffle ${p.name}`, title: 'Shuffle', disabled: p.songCount === 0, onclick: async () => act({action: 'plPlay', id: p.id, shuffle: true, playNext})}, svg(ICONS.shuffle)))),
+      open ? el('div', {class: 'list', style: 'margin:6px 0 10px 18px'},
+        ...(open.songs.length === 0 ? [el('p', {class: 'empty'}, 'Empty. Use the save buttons to add songs.')] : open.songs.map(song => songRow({...song, artist: song.artist}, open.canEdit ? el('button', {
+          class: 'icon ghost danger', 'aria-label': `Remove ${song.title} from ${open.name}`, title: 'Remove from playlist',
+          onclick: async () => {
+            await act({action: 'plRemove', id: open.id, songId: song.id});
+            await togglePlaylist(open.id, true);
+          },
+        }, svg(ICONS.trash)) : null))),
+        open.canEdit ? el('button', {
+          class: 'danger', style: 'align-self:flex-start',
+          onclick: async () => {
+            if (confirmDeleteId !== open.id) {
+              confirmDeleteId = open.id;
+              toast('Tap Delete again to delete this playlist for everyone.');
+              lastSignature = '';
+              render();
+              return;
+            }
+
+            confirmDeleteId = '';
+            openPlaylist = null;
+            await act({action: 'plDelete', id: open.id});
+          },
+        }, confirmDeleteId === open.id ? 'Confirm delete' : 'Delete playlist') : null) : null);
+  });
+
+  return el('section', {class: 'card'},
+    el('h2', {}, 'Playlists', el('small', {}, playNext ? 'plays next' : 'adds to the end')),
+    el('form', {class: 'add', onsubmit: create, style: 'margin-bottom:10px'},
+      name, el('label', {class: 'toggle', for: 'fromqueue'}, fromQueue, 'start with the queue'), el('button', {type: 'submit'}, 'Create')),
+    playlists.length > 0 ? el('div', {class: 'add', style: 'margin-bottom:10px;align-items:center'}, el('span', {class: 'sub'}, '♫ buttons on songs save to:'), target) : null,
+    playlists.length === 0 ? el('p', {class: 'empty'}, 'No playlists yet. Make one above.') : el('div', {class: 'list'}, ...rows));
+};
+
+async function togglePlaylist(id: string, keepOpen = false) {
+  if (openPlaylist?.id === id && !keepOpen) {
+    openPlaylist = null;
+  } else {
+    try {
+      openPlaylist = await api<PlaylistDetail>(`/api/playlist?guild=${guildId}&id=${encodeURIComponent(id)}`);
+    } catch (error: unknown) {
+      toast(`🚫 ${(error as Error).message}`);
+      openPlaylist = null;
+    }
+  }
+
+  lastSignature = '';
+  render();
+}
+
+async function loadPlaylists() {
+  try {
+    playlists = await api<PlaylistInfo[]>(`/api/playlists?guild=${guildId}`);
+    if (saveTarget && !playlists.some(p => p.id === saveTarget)) {
+      saveTarget = '';
+    }
+
+    if (openPlaylist) {
+      await togglePlaylist(openPlaylist.id, true);
+    }
+  } catch {
+    // Not critical.
+  }
+}
+
 const historyCard = () => el('section', {class: 'card'},
   el('h2', {}, 'Recently played', el('small', {}, 'tap + to play it again')),
-  history.length === 0 ? el('p', {class: 'empty'}, 'Songs show up here after they play.') : el('div', {class: 'list'}, ...history.map(song => songRow(song, queueButton(song)))));
+  history.length === 0 ? el('p', {class: 'empty'}, 'Songs show up here after they play.') : el('div', {class: 'list'}, ...history.map(song => songRow(song, el('span', {class: 'controls'}, saveButton(song), queueButton(song))))));
 
 const render = () => {
   if (!state) {
@@ -295,17 +418,18 @@ const render = () => {
 
   // Keep focus and typed text in the search box across re-renders.
   const active = document.activeElement as HTMLInputElement | null;
-  const typing = active?.tagName === 'INPUT' && active.type === 'text' ? {value: active.value, start: active.selectionStart} : null;
+  const typing = active?.tagName === 'INPUT' && active.type === 'text' ? {label: active.getAttribute('aria-label') ?? '', value: active.value, start: active.selectionStart} : null;
 
   applyAccent(state.current?.art ?? null);
   app.replaceChildren(el('div', {class: 'wrap'},
     el('header', {}, el('h1', {}, `🎶 ${state.guild.name}`), el('div', {class: 'me'}, inActivity ? 'Strickly Music' : el('button', {class: 'ghost', onclick: logout}, 'Log out'))),
     nowPlaying(state),
     addBox(),
-    el('div', {class: 'grid'}, queueCard(state), historyCard())));
+    el('div', {class: 'grid'}, queueCard(state), historyCard()),
+    playlistCard()));
 
   if (typing) {
-    const input = app.querySelector<HTMLInputElement>('.add input[type=text]');
+    const input = [...app.querySelectorAll<HTMLInputElement>('input[type=text]')].find(item => item.getAttribute('aria-label') === typing.label);
     if (input) {
       input.value = typing.value;
       input.focus();
@@ -425,8 +549,15 @@ const start = async () => {
     guildId = me.guilds.find(guild => guild.id === saved)?.id ?? me.guilds[0].id;
   }
 
+  await loadPlaylists();
   await poll();
   void loadHistory();
+  window.setInterval(() => {
+    void loadPlaylists().then(() => {
+      lastSignature = '';
+      render();
+    });
+  }, 60_000);
 };
 
 function localStorageGet(key: string) {

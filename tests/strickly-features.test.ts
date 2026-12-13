@@ -76,3 +76,22 @@ describe('spotify ranking', () => {
     expect(rankSearchHits([{id: '1', title: 'Song (Remix)'}, {id: '2', title: 'Song'}], 'Song Remix Artist')).toEqual(['1', '2']);
   });
 });
+
+describe('unedited versions', () => {
+  it('pushes clean / radio edits to the bottom for every search', () => {
+    const hits = [
+      {id: '1', title: 'Lust (Clean)', channel: 'x'},
+      {id: '2', title: 'Lust - Radio Edit', channel: 'x'},
+      {id: '3', title: 'Lust', channel: 'Lil Skies - Topic'},
+      {id: '4', title: 'Lust (Explicit)', channel: 'y'},
+    ];
+    expect(rankSearchHits(hits, undefined, 'lust lil skies')).toEqual(['4', '3', '1', '2']);
+    expect(rankSearchHits(hits, 'Lust Lil Skies')[0]).toBe('3');
+    expect(rankSearchHits(hits, 'Lust Lil Skies').slice(-2)).toEqual(['1', '2']);
+    // asking for the clean version by name still gets it
+    expect(rankSearchHits(hits, undefined, 'lust clean')[0]).toBe('1');
+    // songs that are just called "Clean" aren't punished, and "unedited" isn't "edited"
+    expect(rankSearchHits([{id: 'a', title: 'Song (Edited)'}, {id: 'b', title: 'Song (Unedited)'}], undefined, 'song')).toEqual(['b', 'a']);
+    expect(rankSearchHits([{id: 'a', title: 'Clean'}, {id: 'b', title: 'Other'}], undefined, 'clean taylor swift')).toEqual(['a', 'b']);
+  });
+});

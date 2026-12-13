@@ -46,6 +46,7 @@ import Panel from './commands/panel.js';
 import VoteSkip from './commands/voteskip.js';
 import WrongVersion from './commands/wrongversion.js';
 import Wrapped from './commands/wrapped.js';
+import Playlist from './commands/playlist.js';
 import ThirdParty from './services/third-party.js';
 import FileCacheProvider from './services/file-cache.js';
 import KeyValueCacheProvider from './services/key-value-cache.js';
@@ -112,6 +113,7 @@ if (config.SPOTIFY_CLIENT_ID !== '' && config.SPOTIFY_CLIENT_SECRET !== '') {
   VoteSkip,
   WrongVersion,
   Wrapped,
+  Playlist,
 ].forEach(command => {
   container.bind<Command>(TYPES.Command).to(command).inSingletonScope();
 });

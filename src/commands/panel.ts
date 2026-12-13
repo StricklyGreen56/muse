@@ -43,6 +43,7 @@ export const buildControlPanel = () => {
       '**🎁 Wrapped** — the server\'s year in music',
       '**🗳️ Vote skip** — half the room agrees, the song gets skipped',
       '**🔁 Wrong version?** — swap a lyric video or live cut for the right one',
+      '**🎵 Playlists** — play the server\'s playlists or make your own',
       '',
       '*Everything opens privately, just for you. Join a voice channel before adding songs.*',
     ].join('\n'));
@@ -62,6 +63,7 @@ export const buildControlPanel = () => {
     buttonRow(
       button('vote:skip', {label: 'Vote skip', emoji: '🗳️'}),
       button('swap:open', {label: 'Wrong version?', emoji: '🔁'}),
+      button('pl:open:list', {label: 'Playlists', emoji: '🎵', style: ButtonStyle.Primary}),
     ),
   ];
 

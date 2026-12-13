@@ -149,6 +149,7 @@ export const buildSessionMessages = (session: ListeningSessionRecord, player?: P
     components.push(row(
       panelButton('vote:skip', '🗳️ Vote skip'),
       panelButton('swap:open', '🔁 Wrong version?', current.isLive),
+      panelButton('pl:save:current', '➕ Save song'),
     ));
   }
 

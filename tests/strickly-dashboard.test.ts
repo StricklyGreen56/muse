@@ -10,6 +10,23 @@ vi.mock('../src/utils/db.js', () => ({prisma: {
   listeningSession: {findMany: async () => []},
 }}));
 vi.mock('../src/inversify.config.js', () => ({default: {}}));
+const pl = vi.hoisted(() => ({
+  playlist: {id: 'p1', name: 'Raid Night', createdBy: 'u2', songs: [{id: 's1', title: 'Lust', artist: 'Lil Skies', length: 190, query: 'https://www.youtube.com/watch?v=abcdefghijk', thumbnail: null}]},
+  deleted: [] as string[],
+}));
+vi.mock('../src/utils/playlists.js', () => ({
+  listPlaylists: async () => [{...pl.playlist, songCount: 1}],
+  requirePlaylist: async (_g: string, id: string) => {
+    if (id !== 'p1') throw new Error('there\'s no playlist called "x"');
+    return pl.playlist;
+  },
+  canEditPlaylist: (member: {id: string}, playlist: {createdBy: string}) => member.id === playlist.createdBy,
+  addSongs: async () => ({added: 1, skipped: 0}),
+  removeSongs: async () => 1,
+  createPlaylist: async (_g: string, name: string) => ({name, songs: []}),
+  deletePlaylist: async (id: string) => { pl.deleted.push(id); },
+  songFromQueue: (song: {title: string}) => ({title: song.title, artist: '', query: 'q', source: 'Youtube', length: 1}),
+}));
 
 const {default: Dashboard, isAllowedImage} = await import('../src/web/dashboard.js');
 
@@ -169,6 +186,26 @@ describe('dashboard server', () => {
     const denied = await call('/api/action?guild=g1', {session: pops, body: {action: 'pause'}});
     expect(denied.status).toBe(400);
     expect(denied.json.error).toContain('voice channel');
+  });
+
+  it('serves playlists and only lets the maker delete or remove', async () => {
+    const list = await call('/api/playlists?guild=g1', {session});
+    expect(list.json).toEqual([{id: 'p1', name: 'Raid Night', songCount: 1, by: 'Pops', canEdit: false}]);
+    const detail = await call('/api/playlist?guild=g1&id=p1', {session});
+    expect(detail.json.songs[0]).toMatchObject({title: 'Lust', art: '/img?u=' + encodeURIComponent('https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg')});
+    expect((await call('/api/playlist?guild=g1&id=nope', {session})).status).toBe(400);
+
+    // Green (u1) didn't make it: can save to it and play it, but not delete or remove
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'plSave', id: 'p1'}})).json.message).toContain('Saved Free Bird to Raid Night');
+    const del = await call('/api/action?guild=g1', {session, body: {action: 'plDelete', id: 'p1'}});
+    expect(del.status).toBe(400);
+    expect(del.json.error).toContain('only the person');
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'plRemove', id: 'p1', songId: 's1'}})).status).toBe(400);
+    expect(pl.deleted).toEqual([]);
+
+    addFromDashboard.mockClear();
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'plPlay', id: 'p1', playNext: true}})).json.ok).toBe(true);
+    expect(addFromDashboard).toHaveBeenCalledWith(expect.objectContaining({queries: ['https://www.youtube.com/watch?v=abcdefghijk'], addToFrontOfQueue: true}));
   });
 
   it('rejects non-JSON posts (CSRF) and only proxies known image hosts', async () => {

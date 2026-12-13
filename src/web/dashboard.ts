@@ -11,7 +11,9 @@ import type {QueuedSong} from '../services/player-types.js';
 import {findAlternativeVersions} from '../services/youtube-api.js';
 import {aggregateSongs, fetchHistoryEntries, songToQuery} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
-import {memberName, resolveName, warmNames} from '../utils/member-names.js';
+import {memberName, warmNames} from '../utils/member-names.js';
+import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, listPlaylists, removeSongs, requirePlaylist, songFromQueue} from '../utils/playlists.js';
+import shuffle from 'array-shuffle';
 
 interface VoteSkipLike {
   vote(guild: Guild, userId: string): Promise<string>;
@@ -219,6 +221,35 @@ export default class Dashboard {
       };
     }
 
+    if (route === 'GET /api/playlists') {
+      const playlists = await listPlaylists(guild.id);
+      await warmNames(guild, playlists.map(playlist => playlist.createdBy));
+      return {body: playlists.map(playlist => ({
+        id: playlist.id,
+        name: playlist.name,
+        songCount: playlist.songCount,
+        by: memberName(guild, playlist.createdBy),
+        canEdit: canEditPlaylist(member, playlist),
+      }))};
+    }
+
+    if (route === 'GET /api/playlist') {
+      const playlist = await requirePlaylist(guild.id, url.searchParams.get('id') ?? '');
+      return {body: {
+        id: playlist.id,
+        name: playlist.name,
+        canEdit: canEditPlaylist(member, playlist),
+        songs: playlist.songs.map(song => ({
+          id: song.id,
+          title: song.title,
+          artist: song.artist,
+          length: song.length,
+          query: song.query,
+          art: proxiedImage(song.thumbnail ?? (/[?&]v=([\w-]{11})/.exec(song.query) ? `https://i.ytimg.com/vi/${/[?&]v=([\w-]{11})/.exec(song.query)![1]}/mqdefault.jpg` : null)),
+        })),
+      }};
+    }
+
     if (route === 'POST /api/action') {
       const body = await this.body(request) as Record<string, unknown>;
       const message = await this.action(guild, member, body);
@@ -350,6 +381,66 @@ export default class Dashboard {
         player.removeFromQueue(position, 1);
         player.refreshPlayingMessage();
         return `Removed ${title}`;
+      }
+
+      case 'plPlay': {
+        const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
+        const queries = playlist.songs.map(song => song.query);
+        if (queries.length === 0) {
+          throw new Error('that playlist is empty');
+        }
+
+        const added = await this.addQueryToQueue.addFromDashboard({
+          guild, userId: member.id, queries: (body.shuffle === true ? shuffle(queries) : queries).slice(0, 100), addToFrontOfQueue: body.playNext === true,
+        });
+        return `Playing ${playlist.name} (${added.count} song${added.count === 1 ? '' : 's'})`;
+      }
+
+      case 'plCreate': {
+        const fromQueue = body.fromQueue === true;
+        const current = player.getCurrent();
+        const songs = fromQueue ? [...(current ? [current] : []), ...player.getQueue()].map(songFromQueue) : [];
+        const playlist = await createPlaylist(guild.id, String(body.name ?? ''), member.id, songs);
+        return `Made ${playlist.name}${songs.length > 0 ? ` with ${songs.length} song${songs.length === 1 ? '' : 's'}` : ''}`;
+      }
+
+      case 'plSave': {
+        // Save the current song, or a song from search/history, to a playlist (anyone can add).
+        const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
+        let song;
+        if (body.query) {
+          song = {title: String(body.title ?? 'Untitled').slice(0, 300), artist: String(body.artist ?? '').slice(0, 200), query: String(body.query).slice(0, 1000), source: 'Youtube', length: Number(body.length) || 0};
+        } else {
+          const current = player.getCurrent();
+          if (!current) {
+            throw new Error('nothing is playing to save');
+          }
+
+          song = songFromQueue(current);
+        }
+
+        const {added} = await addSongs(playlist.id, [song], member.id);
+        return added ? `Saved ${song.title} to ${playlist.name}` : `${song.title} is already in ${playlist.name}`;
+      }
+
+      case 'plRemove': {
+        const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
+        if (!canEditPlaylist(member, playlist)) {
+          throw new Error('only the person who made this playlist (or a server manager) can change it');
+        }
+
+        await removeSongs(playlist.id, [String(body.songId ?? '')]);
+        return 'Removed from the playlist';
+      }
+
+      case 'plDelete': {
+        const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
+        if (!canEditPlaylist(member, playlist)) {
+          throw new Error('only the person who made this playlist (or a server manager) can delete it');
+        }
+
+        await deletePlaylist(playlist.id);
+        return `Deleted ${playlist.name}`;
       }
 
       default:
