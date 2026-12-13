@@ -121,7 +121,7 @@ describe('control panel', () => {
   it('has unique stateless buttons that route to real handlers', async () => {
     const {buildControlPanel} = await import('../src/commands/panel.js');
     const ids = checkPayload(buildControlPanel() as never);
-    expect(ids).toEqual(['pnl:play', 'pnl:queue', 'rm:open:panel', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats']);
+    expect(ids).toEqual(['pnl:play', 'pnl:queue', 'rm:open:panel', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats', 'wrap:open:server', 'vote:skip', 'swap:open']);
     const history = new History({} as never);
     const c = click('hist:open:sessions');
     await history.handleComponentInteraction(c.interaction as never);
@@ -152,5 +152,30 @@ describe('control panel', () => {
       member: {}, user: {id: 'u2'}, guild: notInVoice, reply,
     } as never);
     expect(reply).toHaveBeenCalledWith(expect.objectContaining({content: '🚫 ope: gotta be in a voice channel'}));
+  });
+});
+
+describe('wrapped panel', () => {
+  it('opens from the panel button and steps through every slide', async () => {
+    const {default: Wrapped} = await import('../src/commands/wrapped.js');
+    const wrapped = new Wrapped();
+    const c = click('wrap:open:server');
+    await wrapped.handleComponentInteraction(c.interaction as never);
+    let payload = c.get() as Payload & {embeds: unknown[]};
+    let ids = checkPayload(payload);
+    expect(payload.embeds.length).toBe(1);
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      const next = ids.find(id => id.endsWith(':next'))!;
+      const c2 = click(next);
+      await wrapped.handleComponentInteraction(c2.interaction as never);
+      payload = c2.get() as Payload & {embeds: Array<{toJSON?: () => {title: string}; data?: {title: string}}>};
+      ids = checkPayload(payload);
+      const embed = payload.embeds[0] as {data: {title: string; description: string}};
+      expect(embed.data.description.length).toBeLessThanOrEqual(4096);
+      seen.add(embed.data.title);
+    }
+
+    expect(seen.size).toBeGreaterThanOrEqual(6);
   });
 });

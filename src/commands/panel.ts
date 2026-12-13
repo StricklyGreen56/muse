@@ -40,6 +40,9 @@ export const buildControlPanel = () => {
       '**📜 History** — everything we\'ve played; pick songs to queue them again',
       '**🎧 Sessions** — replay a whole past listening session',
       '**📊 Stats** — top songs, artists and listeners',
+      '**🎁 Wrapped** — the server\'s year in music',
+      '**🗳️ Vote skip** — half the room agrees, the song gets skipped',
+      '**🔁 Wrong version?** — swap a lyric video or live cut for the right one',
       '',
       '*Everything opens privately, just for you. Join a voice channel before adding songs.*',
     ].join('\n'));
@@ -54,6 +57,11 @@ export const buildControlPanel = () => {
       button('hist:open:songs', {label: 'History', emoji: '📜', style: ButtonStyle.Primary}),
       button('hist:open:sessions', {label: 'Sessions', emoji: '🎧'}),
       button('hist:open:stats', {label: 'Stats', emoji: '📊'}),
+      button('wrap:open:server', {label: 'Wrapped', emoji: '🎁'}),
+    ),
+    buttonRow(
+      button('vote:skip', {label: 'Vote skip', emoji: '🗳️'}),
+      button('swap:open', {label: 'Wrong version?', emoji: '🔁'}),
     ),
   ];
 

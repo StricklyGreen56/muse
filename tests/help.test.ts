@@ -109,22 +109,24 @@ describe('/help integration', () => {
     await client.listeners('interactionCreate')[0](interaction);
 
     expect(reply).toHaveBeenCalledOnce();
-    const payload = reply.mock.calls[0][0] as {content: string; ephemeral: boolean};
+    const payload = reply.mock.calls[0][0] as {content: string; ephemeral: boolean; embeds: Array<{data: {description: string}}>};
+    const guide = payload.embeds[0].data.description;
     expect(payload.ephemeral).toBe(true);
     expect(payload.content.length).toBeGreaterThan(0);
     expect(payload.content.length).toBeLessThanOrEqual(2000);
     for (const command of commands) {
       expect(payload.content).toContain(`**/${command.slashCommand.name}** — ${command.slashCommand.description}`);
     }
-    expect(payload.content).toContain('Your confirmation is private');
-    expect(payload.content).toContain('View full history');
-    expect(payload.content).toContain('named search or track/playlist URL for this server');
-    expect(payload.content).toContain('not audio or a copy of the queue');
-    expect(payload.content).toContain('/favorites create name:lofi query:lofi hip hop');
-    expect(payload.content).toContain('/favorites use name:lofi');
-    expect(payload.content).toContain('waits 60 seconds');
-    expect(payload.content).toContain('delay:0');
-    expect(payload.content).toContain('separate setting');
+    expect(guide).toContain('Your confirmation is private');
+    expect(guide).toContain('View full history');
+    expect(guide.length).toBeLessThanOrEqual(4096);
+    expect(guide).toContain('named search or track/playlist URL for this server');
+    expect(guide).toContain('not audio or a copy of the queue');
+    expect(guide).toContain('/favorites create name:lofi query:lofi hip hop');
+    expect(guide).toContain('/favorites use name:lofi');
+    expect(guide).toContain('waits 60 seconds');
+    expect(guide).toContain('delay:0');
+    expect(guide).toContain('separate setting');
   });
 
   it('includes the missing usage details in native slash-command descriptions', () => {

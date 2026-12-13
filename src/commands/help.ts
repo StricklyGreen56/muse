@@ -1,4 +1,4 @@
-import {ChatInputCommandInteraction} from 'discord.js';
+import {ChatInputCommandInteraction, EmbedBuilder} from 'discord.js';
 import {injectable} from 'inversify';
 import Command from './index.js';
 import {SlashCommandBuilder} from '@discordjs/builders';
@@ -21,6 +21,9 @@ export default class implements Command {
       .join('\n');
 
     const usage = [
+      '**No commands needed**',
+      'A server manager can post `/panel` once: it has buttons for playing, the queue, history, Wrapped and more, and it stays at the bottom of the channel.',
+      '',
       '**Listening sessions**',
       'Add music with `/play`. Your confirmation is private; the shared card shows playback and controls.',
       'When the queue ends, the card keeps the songs that played. Use **View full history** for the complete list.',
@@ -35,6 +38,11 @@ export default class implements Command {
       'Set `delay:0` to never leave because the queue is empty. `/config set-leave-if-no-listeners` is a separate setting.',
     ].join('\n');
 
-    await interaction.reply({content: `${commandList}\n\n${usage}`, ephemeral: true});
+    // The list keeps growing, so the guide goes in an embed (4096 chars) and the list in the message (2000).
+    await interaction.reply({
+      content: commandList.slice(0, 2000),
+      embeds: [new EmbedBuilder().setColor(0x1DB954).setTitle('How it works').setDescription(usage)],
+      ephemeral: true,
+    });
   }
 }

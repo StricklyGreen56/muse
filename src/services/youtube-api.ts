@@ -468,3 +468,55 @@ export default class {
     return videos;
   }
 }
+
+export interface AlternativeVersion {
+  id: string;
+  title: string;
+  channel: string;
+  duration: string;
+}
+
+/** Strip upload noise so a search finds the song itself, not this exact upload. */
+export const cleanSongQuery = (title: string, artist: string) => {
+  const cleanTitle = title
+    .replace(/[([{][^)\]}]*(official|lyric|lyrics|video|audio|visualizer|hd|hq|4k|remaster(ed)?|explicit|clean)[^)\]}]*[)\]}]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanArtist = artist.replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
+  const titleHasArtist = cleanArtist && cleanTitle.toLowerCase().includes(cleanArtist.toLowerCase());
+  return `${cleanTitle}${titleHasArtist || !cleanArtist ? '' : ` ${cleanArtist}`}`.trim();
+};
+
+/** Other uploads of a song from YouTube Music and YouTube, without using the API quota. */
+export const findAlternativeVersions = async (query: string, excludeId?: string, limit = 10): Promise<AlternativeVersion[]> => {
+  const targets = [
+    `https://music.youtube.com/search?q=${encodeURIComponent(query)}#songs`,
+    `ytsearch10:${query}`,
+  ];
+  const results = await ytDlpSearchLimit(async () => Promise.all(targets.map(async target => {
+    try {
+      const {stdout} = await execa(getExecutable(), ['--flat-playlist', '-I', '1:10', '--print', '%(id)s|||%(title)s|||%(channel)s|||%(duration_string)s', target], {timeout: 30_000});
+      return stdout.split('\n')
+        .map(line => line.trim().split('|||'))
+        .filter(([id]) => /^[\w-]{11}$/.test(id ?? ''))
+        .map(([id, title, channel, duration]) => ({
+          id,
+          title: title && title !== 'NA' ? title : 'Untitled',
+          channel: channel && channel !== 'NA' ? channel : '',
+          duration: duration && duration !== 'NA' ? duration : '',
+        }));
+    } catch {
+      return [];
+    }
+  })));
+
+  const seen = new Set(excludeId ? [excludeId] : []);
+  return results.flat().filter(hit => {
+    if (seen.has(hit.id)) {
+      return false;
+    }
+
+    seen.add(hit.id);
+    return true;
+  }).slice(0, limit);
+};

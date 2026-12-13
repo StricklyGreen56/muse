@@ -146,6 +146,10 @@ export const buildSessionMessages = (session: ListeningSessionRecord, player?: P
       panelButton('hist:open:songs', '📜 History'),
       panelButton('hist:open:stats', '📊 Stats'),
     ));
+    components.push(row(
+      panelButton('vote:skip', '🗳️ Vote skip'),
+      panelButton('swap:open', '🔁 Wrong version?', current.isLive),
+    ));
   }
 
   if (current && player) {

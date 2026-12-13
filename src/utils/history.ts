@@ -314,3 +314,109 @@ export const formatDateTime = (date: Date) => {
     return date.toISOString().slice(0, 16).replace('T', ' ');
   }
 };
+
+export const cleanArtist = (artist: string) => artist.replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
+
+export const yearOf = (date: Date) => {
+  try {
+    return Number(date.toLocaleString('en-US', {timeZone: HISTORY_TIMEZONE, year: 'numeric'}));
+  } catch {
+    return date.getUTCFullYear();
+  }
+};
+
+export interface WrappedSession {
+  id: string;
+  startedAt: Date;
+  seconds: number;
+  songs: number;
+  people: number;
+}
+
+export interface WrappedData {
+  year: number;
+  stats: HistoryStats;
+  topSongs: HistorySong[];
+  topArtists: Array<{artist: string; plays: number}>;
+  topDjs: Array<{userId: string; plays: number}>;
+  longestSession?: WrappedSession;
+  mostSkipped?: HistorySong;
+  mostSkippedDj?: {userId: string; skipped: number; plays: number};
+  firstSong?: HistoryEntry;
+  repeat?: {song: HistorySong; day: string; plays: number};
+}
+
+export const computeWrapped = (allEntries: HistoryEntry[], year: number): WrappedData => {
+  const entries = allEntries.filter(entry => yearOf(entry.startedAt) === year);
+  const stats = computeStats(entries);
+  const songs = aggregateSongs(entries, 'top');
+
+  const artists = new Map<string, number>();
+  const djs = new Map<string, {plays: number; skipped: number}>();
+  const sessions = new Map<string, {start: Date; end: Date; songs: number; people: Set<string>}>();
+  const perDay = new Map<string, number>();
+  for (const entry of entries) {
+    const artist = cleanArtist(entry.artist ?? '');
+    if (artist) {
+      artists.set(artist, (artists.get(artist) ?? 0) + 1);
+    }
+
+    const dj = djs.get(entry.requestedBy) ?? {plays: 0, skipped: 0};
+    dj.plays++;
+    if (entry.status === 'skipped') {
+      dj.skipped++;
+    }
+
+    djs.set(entry.requestedBy, dj);
+
+    const end = entry.endedAt ?? entry.startedAt;
+    const session = sessions.get(entry.sessionId) ?? {start: entry.startedAt, end, songs: 0, people: new Set<string>()};
+    if (entry.startedAt < session.start) {
+      session.start = entry.startedAt;
+    }
+
+    if (end > session.end) {
+      session.end = end;
+    }
+
+    session.songs++;
+    session.people.add(entry.requestedBy);
+    sessions.set(entry.sessionId, session);
+
+    const dayKey = `${songKey(entry)}@${formatDay(entry.startedAt)}`;
+    perDay.set(dayKey, (perDay.get(dayKey) ?? 0) + 1);
+  }
+
+  const longest = [...sessions.entries()]
+    .map(([id, session]) => ({id, startedAt: session.start, seconds: (session.end.getTime() - session.start.getTime()) / 1000, songs: session.songs, people: session.people.size}))
+    .sort((a, b) => b.seconds - a.seconds)[0];
+
+  const skippedSongs = songs.filter(song => song.skips > 0).sort((a, b) => b.skips - a.skips || b.plays - a.plays);
+  const skippyDj = [...djs.entries()]
+    .filter(([, dj]) => dj.plays >= 5 && dj.skipped > 0)
+    .map(([userId, dj]) => ({userId, ...dj}))
+    .sort((a, b) => (b.skipped / b.plays) - (a.skipped / a.plays))[0];
+
+  const [repeatKey, repeatPlays] = [...perDay.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
+  let repeat: WrappedData['repeat'];
+  if (repeatKey && repeatPlays && repeatPlays >= 3) {
+    const at = repeatKey.lastIndexOf('@');
+    const song = songs.find(item => item.key === repeatKey.slice(0, at));
+    if (song) {
+      repeat = {song, day: repeatKey.slice(at + 1), plays: repeatPlays};
+    }
+  }
+
+  return {
+    year,
+    stats,
+    topSongs: songs.slice(0, 5),
+    topArtists: [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([artist, plays]) => ({artist, plays})),
+    topDjs: [...djs.entries()].sort((a, b) => b[1].plays - a[1].plays).slice(0, 5).map(([userId, dj]) => ({userId, plays: dj.plays})),
+    longestSession: longest,
+    mostSkipped: skippedSongs[0],
+    mostSkippedDj: skippyDj,
+    firstSong: entries.length > 0 ? entries.reduce((first, entry) => entry.startedAt < first.startedAt ? entry : first) : undefined,
+    repeat,
+  };
+};
