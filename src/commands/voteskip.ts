@@ -38,6 +38,17 @@ export default class implements Command {
     await interaction.reply({content: await this.vote(interaction.guild!, interaction.user.id), allowedMentions: {parse: []}});
   }
 
+  /** Current vote count for the playing song (for the dashboard). */
+  public status(guild: Guild): {votes: number; needed: number; voters: string[]} {
+    const player = this.playerManager.get(guild.id);
+    const channelId = player.voiceConnection?.joinConfig.channelId;
+    const channel = channelId ? guild.channels.cache.get(channelId) as VoiceChannel | undefined : undefined;
+    const needed = votesNeeded(channel ? getSizeWithoutBots(channel) : 0);
+    const vote = this.votes.get(guild.id);
+    const voters = vote && vote.song === player.getCurrent() ? [...vote.voters] : [];
+    return {votes: voters.length, needed, voters};
+  }
+
   /** Records a vote and skips once enough listeners agree. Returns the public reply. */
   public async vote(guild: Guild, userId: string): Promise<string> {
     const player = this.playerManager.get(guild.id);

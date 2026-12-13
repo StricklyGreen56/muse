@@ -1,4 +1,4 @@
-import {ChatInputCommandInteraction, GuildMember, GuildTextBasedChannel, MessageComponentInteraction, ModalSubmitInteraction, escapeMarkdown} from 'discord.js';
+import {ChatInputCommandInteraction, Guild, GuildMember, GuildTextBasedChannel, MessageComponentInteraction, ModalSubmitInteraction, PermissionFlagsBits, escapeMarkdown} from 'discord.js';
 import pLimit from 'p-limit';
 import type {SongMetadata as ResolvedSong} from './player-types.js';
 import {inject, injectable} from 'inversify';
@@ -186,6 +186,103 @@ export default class AddQueryToQueue {
     if (publicationWarning) {
       await interaction.editReply({content: responseContent(publicationWarning), allowedMentions: {parse: []}});
     }
+  }
+
+  /**
+   * Queue songs from the web dashboard / Discord Activity, where there is no
+   * slash-command interaction. Posts the usual "u betcha" receipt in the music
+   * channel so the player card follows it, like /play.
+   */
+  public async addFromDashboard({guild, userId, query, queries, addToFrontOfQueue}: {
+    guild: Guild;
+    userId: string;
+    query?: string;
+    queries?: string[];
+    addToFrontOfQueue: boolean;
+  }): Promise<{title: string; count: number}> {
+    const member = await guild.members.fetch(userId);
+    const voice = getMemberVoiceChannel(member);
+    if (!voice) {
+      throw new Error('join a voice channel first');
+    }
+
+    const player = this.playerManager.get(guild.id);
+    const {playlistLimit} = await getGuildSettings(guild.id);
+    let newSongs: ResolvedSong[];
+    if (queries && queries.length > 0) {
+      const limit = pLimit(4);
+      newSongs = (await Promise.all(queries.map(async q => limit(async () => {
+        try {
+          return (await this.getSongs.getSongs(q, 1, false))[0].slice(0, 1);
+        } catch {
+          return [];
+        }
+      })))).flat();
+    } else {
+      [newSongs] = await this.getSongs.getSongs(query ?? '', playlistLimit, false);
+    }
+
+    if (newSongs.length === 0) {
+      throw new Error('no songs found');
+    }
+
+    if (this.config.ENABLE_SPONSORBLOCK) {
+      newSongs = await Promise.all(newSongs.map(this.skipNonMusicSegments.bind(this)));
+    }
+
+    const channel = this.dashboardChannel(guild, player.getCurrent()?.addedInChannelId ?? player.listeningSession?.snapshot()?.channelId);
+    if (!channel) {
+      throw new Error('I can\'t find a text channel I\'m allowed to post in');
+    }
+
+    const queuedSongs = newSongs.map(song => ({...song, addedInChannelId: channel.id, requestedBy: userId}));
+    if (player.voiceConnection === null) {
+      const connection = player.connect(voice[0]);
+      player.prepareAudio(player.getCurrent() ?? queuedSongs[0]);
+      await connection;
+    } else {
+      await player.ensureVoiceConnectionReady({disconnectOnTimeout: true});
+    }
+
+    queuedSongs.forEach((song, index) => {
+      player.add(song, {immediate: addToFrontOfQueue, immediateOffset: index});
+    });
+
+    if (player.status === STATUS.IDLE || !player.getCurrent()) {
+      await player.play();
+    }
+
+    const title = escapeMarkdown(newSongs[0].title);
+    const name = escapeMarkdown(member.displayName);
+    const content = newSongs.length === 1
+      ? formatSongReply(title, 'u betcha, **', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue by ${name} from the dashboard`)
+      : formatSongReply(title, 'u betcha, **', `** and ${newSongs.length - 1} other songs were added by ${name} from the dashboard`);
+    const receipt = channel.send({content, allowedMentions: {parse: []}});
+    await this.sessionPlayer.attachToReply(player, channel, receipt).catch(() => {
+      console.warn(`Could not publish the session player for guild ${guild.id}.`);
+    });
+
+    return {title: newSongs[0].title, count: newSongs.length};
+  }
+
+  private dashboardChannel(guild: Guild, preferredId?: string | null): GuildTextBasedChannel | undefined {
+    const me = guild.members.me;
+    const canPost = (channel: unknown): channel is GuildTextBasedChannel => {
+      const text = channel as GuildTextBasedChannel | undefined;
+      return Boolean(text?.isTextBased?.() && me && text.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]));
+    };
+
+    const preferred = preferredId ? guild.channels.cache.get(preferredId) : undefined;
+    if (canPost(preferred)) {
+      return preferred;
+    }
+
+    const system = guild.systemChannel;
+    if (canPost(system)) {
+      return system;
+    }
+
+    return guild.channels.cache.find(channel => canPost(channel)) as GuildTextBasedChannel | undefined;
   }
 
   private async skipNonMusicSegments(song: SongMetadata) {

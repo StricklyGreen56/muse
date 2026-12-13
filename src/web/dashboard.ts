@@ -1,0 +1,550 @@
+import {createServer, IncomingMessage, ServerResponse} from 'node:http';
+import {randomBytes} from 'node:crypto';
+import {readFile, writeFile, rename, mkdir} from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {Client, Guild, GuildMember, VoiceChannel} from 'discord.js';
+import PlayerManager from '../managers/player.js';
+import AddQueryToQueue from '../services/add-query-to-queue.js';
+import {MediaSource, STATUS} from '../services/player-types.js';
+import type {QueuedSong} from '../services/player-types.js';
+import {findAlternativeVersions} from '../services/youtube-api.js';
+import {aggregateSongs, fetchHistoryEntries, songToQuery} from '../utils/history.js';
+import {resolvePositions} from '../commands/remove.js';
+
+interface VoteSkipLike {
+  vote(guild: Guild, userId: string): Promise<string>;
+  status(guild: Guild): {votes: number; needed: number; voters: string[]};
+}
+
+interface Session {
+  userId: string;
+  name: string;
+  avatar: string;
+  expires: number;
+}
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+const SESSION_DAYS = 30;
+const IMAGE_HOSTS = [/^i\d?\.ytimg\.com$/, /^cdn\.discordapp\.com$/, /^media\.discordapp\.net$/, /^i\.scdn\.co$/, /\.sndcdn\.com$/, /^lh3\.googleusercontent\.com$/, /^yt3\.ggpht\.com$/];
+const STATIC_FILES: Record<string, string> = {
+  '/': 'index.html',
+  '/index.html': 'index.html',
+  '/app.js': 'app.js',
+  '/app.css': 'app.css',
+};
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+};
+
+/** Image URLs shown in the page go through /img so they also load inside a Discord Activity. */
+export const proxiedImage = (url?: string | null) => (url ? `/img?u=${encodeURIComponent(url)}` : null);
+
+export const isAllowedImage = (raw: string) => {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && IMAGE_HOSTS.some(host => host.test(url.hostname));
+  } catch {
+    return false;
+  }
+};
+
+const songLink = (song: QueuedSong) => (song.source === MediaSource.Youtube ? `https://www.youtube.com/watch?v=${song.url}` : (/^https?:/.test(song.url) ? song.url : null));
+
+/**
+ * The web dashboard and Discord Activity: one small HTTP server inside the bot,
+ * so it shares the live player, queue and history with Discord.
+ */
+export default class Dashboard {
+  private readonly sessions = new Map<string, Session>();
+  private readonly loginStates = new Map<string, number>();
+  private readonly sessionFile: string;
+  private readonly webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
+
+  constructor(
+    private readonly client: Client,
+    private readonly playerManager: PlayerManager,
+    private readonly addQueryToQueue: AddQueryToQueue,
+    private readonly voteSkip: VoteSkipLike | undefined,
+    private readonly options: {clientSecret: string; publicUrl?: string; dataDir: string},
+  ) {
+    this.sessionFile = path.join(options.dataDir, 'dashboard-sessions.json');
+  }
+
+  async start(port: number) {
+    await this.loadSessions();
+    const server = createServer((request, response) => {
+      void this.handle(request, response);
+    });
+    await new Promise<void>(resolve => {
+      server.listen(port, '0.0.0.0', resolve);
+    });
+    console.log(`Dashboard listening on port ${port}${this.options.publicUrl ? ` (${this.options.publicUrl})` : ''}`);
+    return server;
+  }
+
+  private get clientId() {
+    return this.client.application?.id ?? this.client.user?.id ?? '';
+  }
+
+  async handle(request: IncomingMessage, response: ServerResponse) {
+    const url = new URL(request.url ?? '/', 'http://local');
+    try {
+      if (request.method === 'GET' && STATIC_FILES[url.pathname]) {
+        await this.serveStatic(response, STATIC_FILES[url.pathname]);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/img') {
+        await this.serveImage(response, url.searchParams.get('u') ?? '');
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/login') {
+        this.redirectToLogin(response);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/auth/callback') {
+        await this.finishWebLogin(response, url);
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/')) {
+        const result = await this.api(request, url);
+        this.json(response, 200, result.body, result.headers);
+        return;
+      }
+
+      throw new HttpError(404, 'not found');
+    } catch (error: unknown) {
+      const status = error instanceof HttpError ? error.status : 400;
+      const message = error instanceof Error ? error.message : 'something went wrong';
+      if (!(error instanceof HttpError)) {
+        console.warn(`Dashboard ${request.method ?? ''} ${url.pathname}: ${message}`);
+      }
+
+      if (!response.headersSent) {
+        this.json(response, status, {error: message});
+      }
+    }
+  }
+
+  private async api(request: IncomingMessage, url: URL): Promise<{body: unknown; headers?: Record<string, string>}> {
+    const route = `${request.method ?? 'GET'} ${url.pathname}`;
+
+    if (route === 'GET /api/config') {
+      return {body: {clientId: this.clientId, webLogin: Boolean(this.options.publicUrl)}};
+    }
+
+    if (route === 'POST /api/token') {
+      // Discord Activity login: the SDK hands us a code, we trade it for a token.
+      const {code} = await this.body(request) as {code?: string};
+      const token = await this.exchangeCode(code ?? '');
+      const sessionId = await this.createSession(token.access_token);
+      return {body: {access_token: token.access_token, session: sessionId}};
+    }
+
+    const session = this.session(request);
+    if (route === 'POST /api/logout') {
+      const id = this.sessionId(request);
+      if (id) {
+        this.sessions.delete(id);
+        await this.saveSessions();
+      }
+
+      return {body: {ok: true}, headers: {'Set-Cookie': 'sm_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax'}};
+    }
+
+    if (route === 'GET /api/me') {
+      const guilds = [];
+      for (const guild of this.client.guilds.cache.values()) {
+        // eslint-disable-next-line no-await-in-loop
+        if (await this.member(guild, session.userId)) {
+          guilds.push({id: guild.id, name: guild.name, icon: proxiedImage(guild.iconURL({size: 64}))});
+        }
+      }
+
+      return {body: {user: {id: session.userId, name: session.name, avatar: proxiedImage(session.avatar)}, guilds}};
+    }
+
+    const guildId = url.searchParams.get('guild') ?? '';
+    const {guild, member} = await this.guildFor(guildId, session.userId);
+
+    if (route === 'GET /api/state') {
+      return {body: this.state(guild, member)};
+    }
+
+    if (route === 'GET /api/history') {
+      const entries = await fetchHistoryEntries({guildId: guild.id, search: url.searchParams.get('q') ?? undefined, period: 'all'});
+      const songs = aggregateSongs(entries, url.searchParams.get('sort') === 'top' ? 'top' : 'recent').slice(0, 25);
+      return {
+        body: songs.map(song => ({
+          key: song.key,
+          query: songToQuery(song),
+          title: song.title,
+          artist: song.artist,
+          plays: song.plays,
+          lastPlayed: song.lastPlayed.toISOString(),
+          by: guild.members.cache.get(song.lastRequestedBy)?.displayName ?? 'someone',
+          art: song.source === 'Youtube' ? proxiedImage(`https://i.ytimg.com/vi/${song.url}/mqdefault.jpg`) : null,
+        })),
+      };
+    }
+
+    if (route === 'GET /api/search') {
+      const q = (url.searchParams.get('q') ?? '').trim().slice(0, 200);
+      if (!q) {
+        return {body: []};
+      }
+
+      const results = await findAlternativeVersions(q, undefined, 8);
+      return {
+        body: results.map(result => ({
+          query: `https://www.youtube.com/watch?v=${result.id}`,
+          title: result.title,
+          artist: result.channel.replace(/\s*-\s*Topic$/i, ''),
+          duration: result.duration,
+          art: proxiedImage(`https://i.ytimg.com/vi/${result.id}/mqdefault.jpg`),
+        })),
+      };
+    }
+
+    if (route === 'POST /api/action') {
+      const body = await this.body(request) as Record<string, unknown>;
+      const message = await this.action(guild, member, body);
+      return {body: {ok: true, message, state: this.state(guild, member)}};
+    }
+
+    throw new HttpError(404, 'not found');
+  }
+
+  private state(guild: Guild, member: GuildMember) {
+    const player = this.playerManager.get(guild.id);
+    const current = player.getCurrent();
+    const botChannelId = player.voiceConnection?.joinConfig.channelId;
+    const channel = botChannelId ? guild.channels.cache.get(botChannelId) as VoiceChannel | undefined : undefined;
+    const name = (id: string) => guild.members.cache.get(id)?.displayName ?? 'someone';
+    const vote = this.voteSkip?.status(guild);
+
+    return {
+      guild: {id: guild.id, name: guild.name},
+      me: {
+        id: member.id,
+        inVoice: Boolean(member.voice.channelId),
+        inBotChannel: Boolean(botChannelId) && member.voice.channelId === botChannelId,
+      },
+      voice: channel ? {
+        name: channel.name,
+        listeners: [...channel.members.values()].filter(m => !m.user.bot).map(m => ({id: m.id, name: m.displayName, avatar: proxiedImage(m.displayAvatarURL({size: 64}))})),
+      } : null,
+      current: current ? {
+        title: current.title,
+        artist: current.artist,
+        link: songLink(current),
+        art: proxiedImage(current.thumbnailUrl),
+        length: current.length,
+        position: player.getPosition(),
+        paused: player.status === STATUS.PAUSED,
+        isLive: current.isLive,
+        requestedBy: {id: current.requestedBy, name: name(current.requestedBy)},
+      } : null,
+      vote: vote && current ? {votes: vote.votes, needed: vote.needed, mine: vote.voters.includes(member.id)} : null,
+      queue: player.getQueue().slice(0, 100).map((song, index) => ({
+        position: index + 1,
+        url: song.url,
+        offset: song.offset,
+        title: song.title,
+        artist: song.artist,
+        length: song.length,
+        art: proxiedImage(song.thumbnailUrl),
+        requestedBy: {id: song.requestedBy, name: name(song.requestedBy)},
+      })),
+      queueSize: player.queueSize(),
+    };
+  }
+
+  private async action(guild: Guild, member: GuildMember, body: Record<string, unknown>): Promise<string> {
+    const player = this.playerManager.get(guild.id);
+    const action = String(body.action ?? '');
+    const botChannelId = player.voiceConnection?.joinConfig.channelId;
+    const inBotChannel = Boolean(botChannelId) && member.voice.channelId === botChannelId;
+    const requireListener = () => {
+      if (!inBotChannel) {
+        throw new Error('join the bot\'s voice channel to control the music');
+      }
+    };
+
+    switch (action) {
+      case 'add': {
+        const query = String(body.query ?? '').trim().slice(0, 500);
+        if (!query) {
+          throw new Error('type a song name or paste a link');
+        }
+
+        const added = await this.addQueryToQueue.addFromDashboard({guild, userId: member.id, query, addToFrontOfQueue: body.playNext === true});
+        return added.count === 1 ? `Added ${added.title}` : `Added ${added.title} and ${added.count - 1} more`;
+      }
+
+      case 'addMany': {
+        const queries = Array.isArray(body.queries) ? body.queries.map(String).slice(0, 50) : [];
+        if (queries.length === 0) {
+          throw new Error('pick some songs first');
+        }
+
+        const added = await this.addQueryToQueue.addFromDashboard({guild, userId: member.id, queries, addToFrontOfQueue: body.playNext === true});
+        return `Added ${added.count} song${added.count === 1 ? '' : 's'}`;
+      }
+
+      case 'pause':
+        requireListener();
+        if (player.status === STATUS.PLAYING) {
+          player.pause();
+          player.refreshPlayingMessage();
+        }
+
+        return 'Paused';
+      case 'resume':
+        requireListener();
+        if (player.status === STATUS.PAUSED && player.getCurrent()) {
+          await player.play();
+          player.refreshPlayingMessage();
+        }
+
+        return 'Playing';
+      case 'shuffle':
+        requireListener();
+        player.shuffle();
+        player.refreshPlayingMessage();
+        return 'Shuffled the queue';
+      case 'voteskip': {
+        if (!this.voteSkip) {
+          throw new Error('vote skip is not available');
+        }
+
+        const message = await this.voteSkip.vote(guild, member.id);
+        player.refreshPlayingMessage();
+        return message.replace(/\*\*/g, '');
+      }
+
+      case 'remove': {
+        requireListener();
+        const ref = {position: Number(body.position), url: String(body.url ?? ''), offset: Number(body.offset ?? 0), title: ''};
+        const [position] = resolvePositions(player.getQueue(), [ref]);
+        if (!position) {
+          throw new Error('that song isn\'t in the queue anymore');
+        }
+
+        const {title} = player.getQueue()[position - 1];
+        player.removeFromQueue(position, 1);
+        player.refreshPlayingMessage();
+        return `Removed ${title}`;
+      }
+
+      default:
+        throw new Error('unknown action');
+    }
+  }
+
+  // ---------- auth ----------
+
+  private redirectToLogin(response: ServerResponse) {
+    if (!this.options.publicUrl) {
+      throw new HttpError(404, 'web login is not set up (DASHBOARD_URL)');
+    }
+
+    const state = randomBytes(16).toString('hex');
+    this.loginStates.set(state, Date.now() + (10 * 60 * 1000));
+    const params = new URLSearchParams({
+      client_id: this.clientId,
+      response_type: 'code',
+      scope: 'identify',
+      redirect_uri: `${this.options.publicUrl}/auth/callback`,
+      state,
+      prompt: 'none',
+    });
+    response.writeHead(302, {Location: `https://discord.com/oauth2/authorize?${params.toString()}`});
+    response.end();
+  }
+
+  private async finishWebLogin(response: ServerResponse, url: URL) {
+    const state = url.searchParams.get('state') ?? '';
+    const expires = this.loginStates.get(state);
+    this.loginStates.delete(state);
+    if (!expires || expires < Date.now()) {
+      throw new HttpError(400, 'login expired, try again');
+    }
+
+    const token = await this.exchangeCode(url.searchParams.get('code') ?? '', `${this.options.publicUrl!}/auth/callback`);
+    const sessionId = await this.createSession(token.access_token);
+    response.writeHead(302, {
+      Location: '/',
+      'Set-Cookie': `sm_session=${sessionId}; Path=/; Max-Age=${SESSION_DAYS * 86_400}; HttpOnly; Secure; SameSite=Lax`,
+    });
+    response.end();
+  }
+
+  private async exchangeCode(code: string, redirectUri?: string): Promise<{access_token: string}> {
+    if (!code) {
+      throw new HttpError(400, 'missing code');
+    }
+
+    const params = new URLSearchParams({
+      client_id: this.clientId,
+      client_secret: this.options.clientSecret,
+      grant_type: 'authorization_code',
+      code,
+      ...(redirectUri ? {redirect_uri: redirectUri} : {}),
+    });
+    const result = await fetch('https://discord.com/api/oauth2/token', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: params,
+    });
+    if (!result.ok) {
+      console.warn(`Discord token exchange failed: ${result.status} ${await result.text().catch(() => '')}`);
+      throw new HttpError(401, 'Discord login failed');
+    }
+
+    return await result.json() as {access_token: string};
+  }
+
+  private async createSession(accessToken: string) {
+    const result = await fetch('https://discord.com/api/users/@me', {headers: {Authorization: `Bearer ${accessToken}`}});
+    if (!result.ok) {
+      throw new HttpError(401, 'Discord login failed');
+    }
+
+    const user = await result.json() as {id: string; username: string; global_name?: string; avatar?: string};
+    const id = randomBytes(24).toString('hex');
+    this.sessions.set(id, {
+      userId: user.id,
+      name: user.global_name ?? user.username,
+      avatar: user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64` : `https://cdn.discordapp.com/embed/avatars/${/^\d+$/.test(user.id) ? Number(BigInt(user.id) >> 22n) % 6 : 0}.png`,
+      expires: Date.now() + (SESSION_DAYS * 86_400_000),
+    });
+    await this.saveSessions();
+    return id;
+  }
+
+  private sessionId(request: IncomingMessage) {
+    const header = request.headers['x-session'];
+    if (typeof header === 'string' && header) {
+      return header;
+    }
+
+    const cookie = /(?:^|;\s*)sm_session=([a-f\d]+)/.exec(request.headers.cookie ?? '');
+    return cookie?.[1];
+  }
+
+  private session(request: IncomingMessage): Session {
+    const id = this.sessionId(request);
+    const session = id ? this.sessions.get(id) : undefined;
+    if (!session || session.expires < Date.now()) {
+      throw new HttpError(401, 'log in with Discord');
+    }
+
+    return session;
+  }
+
+  private async member(guild: Guild, userId: string) {
+    return guild.members.cache.get(userId) ?? guild.members.fetch(userId).catch(() => null);
+  }
+
+  private async guildFor(guildId: string, userId: string) {
+    const guild = this.client.guilds.cache.get(guildId);
+    const member = guild ? await this.member(guild, userId) : null;
+    if (!guild || !member) {
+      throw new HttpError(403, 'you\'re not in that server');
+    }
+
+    return {guild, member};
+  }
+
+  // ---------- plumbing ----------
+
+  private async serveStatic(response: ServerResponse, file: string) {
+    const body = await readFile(path.join(this.webRoot, file));
+    response.writeHead(200, {
+      'Content-Type': CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream',
+      'Cache-Control': file === 'index.html' ? 'no-cache' : 'public, max-age=300',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(body);
+  }
+
+  private async serveImage(response: ServerResponse, raw: string) {
+    if (!isAllowedImage(raw)) {
+      throw new HttpError(400, 'image not allowed');
+    }
+
+    const result = await fetch(raw, {redirect: 'error'});
+    const type = result.headers.get('content-type') ?? '';
+    if (!result.ok || !type.startsWith('image/')) {
+      throw new HttpError(404, 'image not found');
+    }
+
+    const body = Buffer.from(await result.arrayBuffer());
+    if (body.length > 5_000_000) {
+      throw new HttpError(413, 'image too large');
+    }
+
+    response.writeHead(200, {'Content-Type': type, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'});
+    response.end(body);
+  }
+
+  private async body(request: IncomingMessage): Promise<unknown> {
+    if (!(request.headers['content-type'] ?? '').includes('application/json')) {
+      throw new HttpError(415, 'expected JSON');
+    }
+
+    let size = 0;
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) {
+      size += (chunk as Buffer).length;
+      if (size > 32_000) {
+        throw new HttpError(413, 'request too large');
+      }
+
+      chunks.push(chunk as Buffer);
+    }
+
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as unknown;
+    } catch {
+      throw new HttpError(400, 'bad JSON');
+    }
+  }
+
+  private json(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+    response.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers});
+    response.end(JSON.stringify(body));
+  }
+
+  private async loadSessions() {
+    try {
+      const saved = JSON.parse(await readFile(this.sessionFile, 'utf8')) as Record<string, Session>;
+      for (const [id, session] of Object.entries(saved)) {
+        if (session.expires > Date.now()) {
+          this.sessions.set(id, session);
+        }
+      }
+    } catch {
+      // First run.
+    }
+  }
+
+  private async saveSessions() {
+    await mkdir(path.dirname(this.sessionFile), {recursive: true});
+    const temporary = `${this.sessionFile}.tmp`;
+    await writeFile(temporary, JSON.stringify(Object.fromEntries(this.sessions)), {mode: 0o600});
+    await rename(temporary, this.sessionFile);
+  }
+}

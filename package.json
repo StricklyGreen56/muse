@@ -29,10 +29,11 @@
     "prisma:generate": "prisma generate",
     "env:set-database-url": "tsx src/scripts/run-with-database-url.ts",
     "release": "release-it",
-    "build": "tsc",
+    "build": "tsc && node scripts/build-web.mjs",
     "postinstall": "patch-package"
   },
   "devDependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0",
     "@release-it/keep-a-changelog": "^2.3.0",
     "@types/bluebird": "^3.5.35",
     "@types/debug": "^4.1.5",
@@ -46,6 +47,7 @@
     "@types/ws": "8.18.1",
     "@typescript-eslint/eslint-plugin": "^4.31.1",
     "@typescript-eslint/parser": "^4.31.1",
+    "esbuild": "^0.28.2",
     "eslint": "^7.32.0",
     "eslint-config-xo": "^0.39.0",
     "eslint-config-xo-typescript": "^0.44.0",

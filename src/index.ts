@@ -6,6 +6,11 @@ import Bot from './bot.js';
 import Config from './services/config.js';
 import FileCacheProvider from './services/file-cache.js';
 import prepareYtDlp from './utils/prepare-yt-dlp.js';
+import {Client} from 'discord.js';
+import Dashboard from './web/dashboard.js';
+import PlayerManager from './managers/player.js';
+import AddQueryToQueue from './services/add-query-to-queue.js';
+import Command from './commands/index.js';
 
 const bot = container.get<Bot>(TYPES.Bot);
 
@@ -21,6 +26,33 @@ const startBot = async () => {
   await prepareYtDlp(config);
 
   await bot.register();
+  await startDashboard(config);
+};
+
+/** The web dashboard / Discord Activity runs only when its client secret is configured. */
+const startDashboard = async (config: Config) => {
+  const clientSecret = process.env.DISCORD_CLIENT_SECRET?.trim();
+  if (!clientSecret) {
+    return;
+  }
+
+  const voteSkip = container.getAll<Command>(TYPES.Command).find(command => command.slashCommand.name === 'voteskip');
+  const dashboard = new Dashboard(
+    container.get<Client>(TYPES.Client),
+    container.get<PlayerManager>(TYPES.Managers.Player),
+    container.get<AddQueryToQueue>(TYPES.Services.AddQueryToQueue),
+    voteSkip as unknown as ConstructorParameters<typeof Dashboard>[3],
+    {
+      clientSecret,
+      publicUrl: process.env.DASHBOARD_URL?.trim().replace(/\/+$/, '') || undefined,
+      dataDir: config.DATA_DIR,
+    },
+  );
+  try {
+    await dashboard.start(Number(process.env.DASHBOARD_PORT ?? 3001));
+  } catch (error: unknown) {
+    console.error('Dashboard failed to start (the bot keeps running):', error);
+  }
 };
 
 export {startBot};
