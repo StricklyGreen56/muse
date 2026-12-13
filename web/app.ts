@@ -201,6 +201,7 @@ const act = async (body: Record<string, unknown>, {quiet = false} = {}) => {
     }
 
     renderAll();
+    onStateUpdated();
     return true;
   } catch (error: unknown) {
     toast(`🚫 ${(error as Error).message}`);
@@ -1214,21 +1215,46 @@ async function loadLibrary() {
   renderAll();
 }
 
+let lyricsLoading: string | null = null;
 async function loadLyrics() {
   const key = state?.currentKey ?? null;
-  if (!key || lyrics?.key === key) {
+  if (!key || lyrics?.key === key || lyricsLoading === key) {
     return;
   }
 
+  lyricsLoading = key;
   lyrics = null;
+  let found: Lyrics;
   try {
-    const found = await api<Lyrics>(g('/api/lyrics'));
-    lyrics = found.key === state?.currentKey ? found : null;
+    found = await api<Lyrics>(g('/api/lyrics'));
   } catch {
-    lyrics = {key, found: false, synced: null, plain: null, instrumental: false};
+    found = {key, found: false, synced: null, plain: null, instrumental: false};
   }
 
-  renderAll();
+  if (lyricsLoading === key) {
+    lyricsLoading = null;
+  }
+
+  if (found.key === state?.currentKey) {
+    lyrics = found;
+    renderAll();
+  } else {
+    // The song changed while we were looking; look up the new one.
+    void loadLyrics();
+  }
+}
+
+let seenKey: string | null | undefined;
+/** Call after every state update: loads lyrics and refreshes the library when the song changes, whatever changed it. */
+function onStateUpdated() {
+  if (state && state.currentKey !== seenKey) {
+    const first = seenKey === undefined;
+    seenKey = state.currentKey;
+    void loadLyrics();
+    if (!first) {
+      void loadLibrary();
+    }
+  }
 }
 
 async function poll() {
@@ -1245,14 +1271,10 @@ async function poll() {
       }
     }
 
-    const songChanged = next.currentKey !== state?.currentKey;
     state = next;
     stateAt = Date.now();
     renderAll();
-    if (songChanged) {
-      void loadLyrics();
-      void loadLibrary();
-    }
+    onStateUpdated();
   } catch (error: unknown) {
     if ((error as {status?: number}).status === 401) {
       showLogin();
@@ -1317,7 +1339,6 @@ const start = async () => {
 
   await poll();
   await loadLibrary();
-  void loadLyrics();
   window.setInterval(() => {
     void loadLibrary();
   }, 60_000);

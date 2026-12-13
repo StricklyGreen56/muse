@@ -390,7 +390,7 @@ export default class Dashboard {
       } : null,
       current: current ? {
         title: current.title,
-        artist: current.artist,
+        artist: cleanArtistName(current.artist),
         link: songLink(current),
         art: proxiedImage(current.thumbnailUrl),
         length: current.length,
@@ -405,7 +405,7 @@ export default class Dashboard {
         url: song.url,
         offset: song.offset,
         title: song.title,
-        artist: song.artist,
+        artist: cleanArtistName(song.artist),
         length: song.length,
         art: proxiedImage(song.thumbnailUrl),
         requestedBy: {id: song.requestedBy, name: name(song.requestedBy)},
