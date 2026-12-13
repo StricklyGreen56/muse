@@ -42,6 +42,22 @@ export default class {
   }
 
   async getPlaylist(url: string, playlistLimit: number): Promise<[SpotifyTrack[], QueuedPlaylist]> {
+    try {
+      return await this.getPlaylistFromApi(url, playlistLimit);
+    } catch (error: unknown) {
+      // Since Feb 2026 Spotify's API only reads playlists the app's own account owns.
+      // Public playlists are still readable from Spotify's embed player page.
+      const uri = spotifyURI.parse(url) as spotifyURI.Playlist;
+      const embedded = await readSpotifyEmbed('playlist', uri.id).catch(() => null);
+      if (!embedded || embedded.tracks.length === 0) {
+        throw error;
+      }
+
+      return [this.limitSample(embedded.tracks, playlistLimit), {title: embedded.title, source: `https://open.spotify.com/playlist/${uri.id}`}];
+    }
+  }
+
+  private async getPlaylistFromApi(url: string, playlistLimit: number): Promise<[SpotifyTrack[], QueuedPlaylist]> {
     const uri = spotifyURI.parse(url) as spotifyURI.Playlist;
 
     let [{body: playlistResponse}, {body: tracksResponse}] = await Promise.all([this.spotify.getPlaylist(uri.id), this.spotify.getPlaylistTracks(uri.id, {limit: 50})]);
@@ -85,7 +101,81 @@ export default class {
     };
   }
 
+  private limitSample(tracks: SpotifyTrack[], limit: number) {
+    return tracks.length > limit ? shuffle(tracks).slice(0, limit) : tracks;
+  }
+
   private limitTracks(tracks: SpotifyApi.TrackObjectSimplified[], limit: number) {
     return tracks.length > limit ? shuffle(tracks).slice(0, limit) : tracks;
   }
 }
+
+interface EmbedTrack {
+  title?: string;
+  name?: string;
+  subtitle?: string;
+  artists?: Array<{name?: string}>;
+}
+
+/** Pulls the track list out of a Spotify embed page (the widget websites use). */
+export const parseSpotifyEmbed = (html: string): {title: string; tracks: SpotifyTrack[]} | null => {
+  const match = /<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+  if (!match) {
+    return null;
+  }
+
+  let data: unknown;
+  try {
+    data = JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+
+  // The entity has moved around between versions; look for it rather than assume a path.
+  const findEntity = (node: unknown, depth = 0): Record<string, unknown> | null => {
+    if (!node || typeof node !== 'object' || depth > 12) {
+      return null;
+    }
+
+    const record = node as Record<string, unknown>;
+    if (Array.isArray(record.trackList)) {
+      return record;
+    }
+
+    for (const value of Object.values(record)) {
+      const found = findEntity(value, depth + 1);
+      if (found) {
+        return found;
+      }
+    }
+
+    return null;
+  };
+
+  const entity = findEntity(data);
+  if (!entity) {
+    return null;
+  }
+
+  const tracks = (entity.trackList as EmbedTrack[])
+    .map(track => ({
+      name: (track.title ?? track.name ?? '').trim(),
+      artist: (track.artists?.[0]?.name ?? track.subtitle ?? '').split(/,|\u00a0·\u00a0|·/)[0].replace(/\u00a0/g, ' ').trim(),
+    }))
+    .filter(track => track.name);
+
+  return {title: String(entity.name ?? entity.title ?? 'Spotify playlist'), tracks};
+};
+
+export const readSpotifyEmbed = async (type: 'playlist' | 'album', id: string) => {
+  if (!/^[A-Za-z\d]+$/.test(id)) {
+    return null;
+  }
+
+  const response = await fetch(`https://open.spotify.com/embed/${type}/${id}`, {headers: {'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en'}});
+  if (!response.ok) {
+    return null;
+  }
+
+  return parseSpotifyEmbed(await response.text());
+};

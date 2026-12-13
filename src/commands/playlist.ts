@@ -30,7 +30,9 @@ import {
   createPlaylist,
   deletePlaylist,
   getPlaylist,
+  importPlaylist,
   listPlaylists,
+  MAX_IMPORT,
   NAME_MAX,
   PlaylistSongInput,
   removeSongs,
@@ -91,6 +93,9 @@ export default class implements Command {
     .addSubcommand(sub => sub.setName('create').setDescription('make a new playlist')
       .addStringOption(o => o.setName('name').setDescription('name it').setRequired(true).setMaxLength(NAME_MAX))
       .addBooleanOption(o => o.setName('from_queue').setDescription('start it with what\'s playing and the whole queue')))
+    .addSubcommand(sub => sub.setName('import').setDescription('save a Spotify, YouTube or SoundCloud playlist (or album) as a server playlist')
+      .addStringOption(o => o.setName('link').setDescription('the playlist link').setRequired(true))
+      .addStringOption(o => o.setName('name').setDescription('name it [default: the original playlist\'s name]').setMaxLength(NAME_MAX)))
     .addSubcommand(sub => sub.setName('add').setDescription('add a song to a playlist (the current song if you don\'t name one)')
       .addStringOption(o => o.setName('name').setDescription('which playlist').setRequired(true).setAutocomplete(true))
       .addStringOption(o => o.setName('song').setDescription('song name or link [default: what\'s playing now]')))
@@ -150,6 +155,14 @@ export default class implements Command {
 
         const playlist = await createPlaylist(guild.id, name, member.id, songs);
         await interaction.reply({content: `🎵 Made **${clean(playlist.name)}**${songs.length > 0 ? ` with ${plural(playlist.songs.length, 'song')}` : ''}. Add songs with \`/playlist add\` or the **➕ Save song** button on the player.`, allowedMentions: {parse: []}});
+        return;
+      }
+
+      case 'import': {
+        await interaction.deferReply();
+        await interaction.editReply('📥 Importing… matching every song on YouTube can take a minute or two for big playlists.');
+        const {playlist, note} = await this.importLink(guild.id, member.id, interaction.options.getString('link', true), name);
+        await interaction.editReply({content: this.importedMessage(playlist.name, playlist.songs.length, note), allowedMentions: {parse: []}});
         return;
       }
 
@@ -232,15 +245,20 @@ export default class implements Command {
     const values = interaction.isStringSelectMenu() ? interaction.values : [];
 
     // Actions that open a pop-up box (must answer without deferring).
-    if (action === 'new' || action === 'newqueue' || action === 'rename') {
-      const title = action === 'rename' ? 'Rename playlist' : 'New playlist';
+    if (action === 'new' || action === 'newqueue' || action === 'rename' || action === 'import') {
+      const title = action === 'rename' ? 'Rename playlist' : action === 'import' ? 'Import a playlist' : 'New playlist';
+      const nameInput = {
+        type: ComponentType.ActionRow as const,
+        components: [{type: ComponentType.TextInput as const, custom_id: 'name', label: action === 'import' ? 'Name (optional)' : 'Playlist name', style: TextInputStyle.Short, min_length: action === 'import' ? 0 : 1, max_length: NAME_MAX, required: action !== 'import', placeholder: action === 'import' ? 'Leave empty to keep the original name' : 'e.g. Raid Night'}],
+      };
+      const linkInput = {
+        type: ComponentType.ActionRow as const,
+        components: [{type: ComponentType.TextInput as const, custom_id: 'link', label: 'Spotify, YouTube or SoundCloud playlist link', style: TextInputStyle.Short, min_length: 8, max_length: 400, required: true, placeholder: 'https://open.spotify.com/playlist/...'}],
+      };
       await interaction.showModal({
         custom_id: `${PREFIX}:${panelId}:modal:${action}`,
         title,
-        components: [{
-          type: ComponentType.ActionRow,
-          components: [{type: ComponentType.TextInput, custom_id: 'name', label: 'Playlist name', style: TextInputStyle.Short, min_length: 1, max_length: NAME_MAX, required: true, placeholder: 'e.g. Raid Night'}],
-        }],
+        components: action === 'import' ? [linkInput, nameInput] : [nameInput],
       });
       return;
     }
@@ -344,6 +362,15 @@ export default class implements Command {
     const name = interaction.fields.getTextInputValue('name');
     let notice: string;
     let nextId = panelId;
+    if (kind === 'import') {
+      await interaction.deferReply({ephemeral: true});
+      await interaction.editReply('📥 Importing… matching every song on YouTube can take a minute or two for big playlists.');
+      const {playlist, note} = await this.importLink(guild.id, member.id, interaction.fields.getTextInputValue('link'), name);
+      nextId = this.panels.create({kind: 'detail', guildId: guild.id, playlistId: playlist.id, page: 0, shownSongIds: [], confirmDelete: false});
+      await interaction.editReply(await this.render(nextId, guild, member, this.importedMessage(playlist.name, playlist.songs.length, note)));
+      return;
+    }
+
     if (kind === 'rename' && panel.kind === 'detail') {
       const playlist = await requirePlaylist(panel.guildId, panel.playlistId);
       this.requireEditor(member, playlist);
@@ -364,6 +391,14 @@ export default class implements Command {
   }
 
   // ---------- helpers ----------
+
+  private async importLink(guildId: string, userId: string, link: string, name?: string) {
+    return importPlaylist({guildId, userId, link, name, getSongs: async (query, limit) => this.getSongs.getSongs(query, limit, false)});
+  }
+
+  private importedMessage(name: string, count: number, note: string) {
+    return `📥 Imported **${clean(name)}**: ${plural(count, 'song')}${count >= MAX_IMPORT ? ` (the first ${MAX_IMPORT} max)` : ''}.${note ? ` Note: ${note}.` : ''} Open it to check the matches; anything wrong can be removed.`;
+  }
 
   private requireEditor(member: GuildMember, playlist: {createdBy: string}) {
     if (!canEditPlaylist(member, playlist)) {
@@ -464,6 +499,7 @@ export default class implements Command {
     components.push(buttonRow(
       button(`${PREFIX}:${panelId}:new`, {label: 'New playlist', emoji: '🎵', style: ButtonStyle.Success}),
       button(`${PREFIX}:${panelId}:newqueue`, {label: 'Save current queue', emoji: '💾', disabled: !hasMusic}),
+      button(`${PREFIX}:${panelId}:import`, {label: 'Import a playlist', emoji: '📥'}),
     ));
     return {content: notice, embeds: [embed], components, allowedMentions: {parse: []}};
   }

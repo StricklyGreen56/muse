@@ -12,6 +12,7 @@ interface State {
   vote: null | {votes: number; needed: number; mine: boolean};
   queue: Array<{position: number; url: string; offset: number; title: string; artist: string; length: number; art: string | null; requestedBy: Person}>;
   queueSize: number;
+  importStatus: null | {id: number; running: boolean; message: string};
 }
 interface Song {query: string; title: string; artist: string; art: string | null; duration?: string; plays?: number; by?: string; length?: number}
 interface PlaylistInfo {id: string; name: string; songCount: number; by: string; canEdit: boolean}
@@ -33,6 +34,7 @@ let playlists: PlaylistInfo[] = [];
 let openPlaylist: PlaylistDetail | null = null;
 let saveTarget = '';
 let confirmDeleteId = '';
+let lastImportId = 0;
 
 // ---------- helpers ----------
 
@@ -368,8 +370,29 @@ const playlistCard = () => {
         }, confirmDeleteId === open.id ? 'Confirm delete' : 'Delete playlist') : null) : null);
   });
 
+  const link = el('input', {type: 'text', placeholder: 'Import: paste a Spotify / YouTube playlist link', 'aria-label': 'Playlist link to import', maxlength: 400}) as HTMLInputElement;
+  const importing = state?.importStatus?.running ?? false;
+  const startImport = async (event: Event) => {
+    event.preventDefault();
+    if (link.value.trim()) {
+      const result = await api<{message: string; state: State}>(`/api/action?guild=${guildId}`, {action: 'plImport', link: link.value.trim()}).catch((error: Error) => {
+        toast(`🚫 ${error.message}`);
+        return null;
+      });
+      if (result) {
+        state = result.state;
+        lastImportId = result.state.importStatus?.id ?? lastImportId;
+        toast(result.message);
+        lastSignature = '';
+        render();
+      }
+    }
+  };
+
   return el('section', {class: 'card'},
     el('h2', {}, 'Playlists', el('small', {}, playNext ? 'plays next' : 'adds to the end')),
+    el('form', {class: 'add', onsubmit: startImport, style: 'margin-bottom:10px'},
+      link, el('button', {type: 'submit', disabled: importing}, importing ? 'Importing…' : '📥 Import')),
     el('form', {class: 'add', onsubmit: create, style: 'margin-bottom:10px'},
       name, el('label', {class: 'toggle', for: 'fromqueue'}, fromQueue, 'start with the queue'), el('button', {type: 'submit'}, 'Create')),
     playlists.length > 0 ? el('div', {class: 'add', style: 'margin-bottom:10px;align-items:center'}, el('span', {class: 'sub'}, '♫ buttons on songs save to:'), target) : null,
@@ -463,6 +486,18 @@ let lastSignature = '';
 const poll = async () => {
   try {
     const next = await api<State>(`/api/state?guild=${guildId}`);
+    if (next.importStatus && next.importStatus.id !== lastImportId) {
+      if (lastImportId !== 0 && !next.importStatus.running) {
+        toast(next.importStatus.message);
+        void loadPlaylists().then(() => {
+          lastSignature = '';
+          render();
+        });
+      }
+
+      lastImportId = next.importStatus.id;
+    }
+
     state = next;
     stateAt = Date.now();
     // Rebuild only when something visible changed (keeps typing and scrolling smooth).

@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {GuildMember, PermissionFlagsBits} from 'discord.js';
 import {prisma} from './db.js';
 import {MediaSource} from '../services/player-types.js';
-import type {QueuedSong} from '../services/player-types.js';
+import type {QueuedSong, SongMetadata} from '../services/player-types.js';
 
 export const MAX_PLAYLISTS_PER_SERVER = 100;
 export const MAX_SONGS_PER_PLAYLIST = 500;
@@ -152,4 +152,46 @@ export const renamePlaylist = async (guildId: string, playlistId: string, rawNam
 
 export const deletePlaylist = async (playlistId: string) => {
   await prisma.playlist.delete({where: {id: playlistId}});
+};
+
+export const MAX_IMPORT = 200;
+
+export const songFromMetadata = (song: SongMetadata): PlaylistSongInput => ({
+  title: song.title,
+  artist: song.artist,
+  query: song.source === MediaSource.Youtube && /^[\w-]{11}$/.test(song.url) ? `https://www.youtube.com/watch?v=${song.url}` : song.url,
+  source: MediaSource[song.source] ?? 'Youtube',
+  length: song.length,
+  thumbnail: song.thumbnailUrl,
+});
+
+/**
+ * Turns a Spotify / YouTube / SoundCloud playlist (or album) link into a saved
+ * server playlist, reusing the same lookup /play uses.
+ */
+export const importPlaylist = async ({guildId, userId, link, name, getSongs}: {
+  guildId: string;
+  userId: string;
+  link: string;
+  name?: string;
+  getSongs: (query: string, limit: number) => Promise<[SongMetadata[], string]>;
+}) => {
+  const url = link.trim();
+  if (!/^(https?:\/\/|spotify:)/.test(url)) {
+    throw new Error('paste a Spotify, YouTube or SoundCloud playlist link');
+  }
+
+  const [songs, note] = await getSongs(url, MAX_IMPORT);
+  if (songs.length === 0) {
+    throw new Error('couldn\'t read any songs from that link (is the playlist public?)');
+  }
+
+  const title = cleanPlaylistName(name ?? '') || cleanPlaylistName(songs[0].playlist?.title ?? '') || 'Imported playlist';
+  let finalName = title;
+  for (let n = 2; await getPlaylist(guildId, finalName); n++) {
+    finalName = cleanPlaylistName(`${title.slice(0, NAME_MAX - 4)} (${n})`);
+  }
+
+  const playlist = await createPlaylist(guildId, finalName, userId, songs.map(songFromMetadata));
+  return {playlist, note};
 };

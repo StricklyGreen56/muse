@@ -24,6 +24,11 @@ vi.mock('../src/utils/playlists.js', () => ({
   addSongs: async () => ({added: 1, skipped: 0}),
   removeSongs: async () => 1,
   createPlaylist: async (_g: string, name: string) => ({name, songs: []}),
+  importPlaylist: async ({link}: {link: string}) => {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (link.includes('bad')) throw new Error('couldn\'t read any songs');
+    return {playlist: {name: 'Imported', songs: [1, 2, 3]}, note: ''};
+  },
   deletePlaylist: async (id: string) => { pl.deleted.push(id); },
   songFromQueue: (song: {title: string}) => ({title: song.title, artist: '', query: 'q', source: 'Youtube', length: 1}),
 }));
@@ -83,7 +88,7 @@ beforeAll(async () => {
   }) as typeof fetch;
 
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dash-'));
-  const dashboard = new Dashboard(client as never, {get: () => player} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir});
+  const dashboard = new Dashboard(client as never, {get: () => player} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], '']});
   // static files live next to the compiled server; point at a temp copy
   const webRoot = path.join(dataDir, 'web');
   mkdirSync(webRoot);
@@ -206,6 +211,17 @@ describe('dashboard server', () => {
     addFromDashboard.mockClear();
     expect((await call('/api/action?guild=g1', {session, body: {action: 'plPlay', id: 'p1', playNext: true}})).json.ok).toBe(true);
     expect(addFromDashboard).toHaveBeenCalledWith(expect.objectContaining({queries: ['https://www.youtube.com/watch?v=abcdefghijk'], addToFrontOfQueue: true}));
+  });
+
+  it('imports in the background and reports back through the live state', async () => {
+    const started = await call('/api/action?guild=g1', {session, body: {action: 'plImport', link: 'https://open.spotify.com/playlist/x'}});
+    expect(started.json.state.importStatus).toMatchObject({running: true});
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'plImport', link: 'https://open.spotify.com/playlist/y'}})).json.error).toContain('already');
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect((await call('/api/state?guild=g1', {session})).json.importStatus).toMatchObject({running: false, message: 'Imported Imported: 3 songs'});
+    await call('/api/action?guild=g1', {session, body: {action: 'plImport', link: 'https://open.spotify.com/playlist/bad'}});
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect((await call('/api/state?guild=g1', {session})).json.importStatus.message).toContain('Import failed');
   });
 
   it('rejects non-JSON posts (CSRF) and only proxies known image hosts', async () => {

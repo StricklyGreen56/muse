@@ -11,6 +11,7 @@ import Dashboard from './web/dashboard.js';
 import PlayerManager from './managers/player.js';
 import AddQueryToQueue from './services/add-query-to-queue.js';
 import Command from './commands/index.js';
+import GetSongs from './services/get-songs.js';
 
 const bot = container.get<Bot>(TYPES.Bot);
 
@@ -46,6 +47,7 @@ const startDashboard = async (config: Config) => {
       clientSecret,
       publicUrl: process.env.DASHBOARD_URL?.trim().replace(/\/+$/, '') || undefined,
       dataDir: config.DATA_DIR,
+      getSongs: async (query, limit) => container.get<GetSongs>(TYPES.Services.GetSongs).getSongs(query, limit, false),
     },
   );
   try {

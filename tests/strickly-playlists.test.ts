@@ -56,7 +56,7 @@ vi.mock('../src/utils/db.js', () => ({prisma: db.prisma}));
 vi.mock('../src/inversify.config.js', () => ({default: {}}));
 
 const {default: Playlist} = await import('../src/commands/playlist.js');
-const {canEditPlaylist, createPlaylist, addSongs} = await import('../src/utils/playlists.js');
+const {canEditPlaylist, createPlaylist, addSongs, importPlaylist} = await import('../src/utils/playlists.js');
 
 const song = (url: string, title: string) => ({title, artist: 'Artist', url, offset: 0, length: 200, source: 0, thumbnailUrl: null, requestedBy: 'u1', isLive: false});
 const current = song('aaaaaaaaaaa', 'Lust');
@@ -195,5 +195,26 @@ describe('playlists', () => {
     expect(del2.get().content).toContain('Deleted **Raid Night**');
     expect(db.playlists.some(p => p.id === raid.id)).toBe(false);
     expect(db.songs.some(s => s.playlistId === raid.id)).toBe(false);
+  });
+});
+
+describe('importing', () => {
+  const meta = (url: string, title: string) => ({title, artist: 'A', url, offset: 0, length: 100, source: 0, thumbnailUrl: null, isLive: false, playlist: {title: 'Chill Sundays', source: 'x'}});
+
+  it('saves a linked playlist under its own name, numbering clashes', async () => {
+    const getSongs = vi.fn(async () => [[meta('ddddddddddd', 'One'), meta('eeeeeeeeeee', 'Two')], '1 song couldn\'t be found'] as [any[], string]);
+    const first = await importPlaylist({guildId: 'g1', userId: 'u5', link: 'https://open.spotify.com/playlist/abc', getSongs});
+    expect(first.playlist.name).toBe('Chill Sundays');
+    expect(first.playlist.songs.map(s => s.query)).toEqual(['https://www.youtube.com/watch?v=ddddddddddd', 'https://www.youtube.com/watch?v=eeeeeeeeeee']);
+    expect(first.note).toContain("couldn't be found");
+    const second = await importPlaylist({guildId: 'g1', userId: 'u5', link: 'https://open.spotify.com/playlist/abc', getSongs});
+    expect(second.playlist.name).toBe('Chill Sundays (2)');
+    const named = await importPlaylist({guildId: 'g1', userId: 'u5', link: 'https://youtube.com/playlist?list=x', name: 'Gym', getSongs});
+    expect(named.playlist.name).toBe('Gym');
+  });
+
+  it('rejects things that aren\'t links and empty playlists', async () => {
+    await expect(importPlaylist({guildId: 'g1', userId: 'u5', link: 'my playlist', getSongs: async () => [[], '']})).rejects.toThrow('paste a Spotify');
+    await expect(importPlaylist({guildId: 'g1', userId: 'u5', link: 'https://open.spotify.com/playlist/private', getSongs: async () => [[], '']})).rejects.toThrow('public');
   });
 });

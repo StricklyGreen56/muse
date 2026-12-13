@@ -8,9 +8,10 @@ const {aggregateSongs, computeStats, songToQuery, matchesSearch, periodStart} = 
 const {resolvePositions, duplicatePositions} = await import('../src/commands/remove.js');
 const {rankSearchHits} = await import('../src/services/youtube-api.js');
 
+const NOW = Date.now();
 const entry = (url: string, title: string, minutesAgo: number, extra: Record<string, unknown> = {}) => ({
   title, artist: 'Artist', url, source: 'Youtube', length: 180, requestedBy: 'u1',
-  startedAt: new Date(Date.now() - minutesAgo * 60_000), endedAt: new Date(Date.now() - minutesAgo * 60_000 + 120_000),
+  startedAt: new Date(NOW - minutesAgo * 60_000), endedAt: new Date(NOW - minutesAgo * 60_000 + 120_000),
   status: 'completed', sessionId: 's1', ...extra,
 });
 

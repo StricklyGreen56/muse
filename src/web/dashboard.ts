@@ -12,7 +12,8 @@ import {findAlternativeVersions} from '../services/youtube-api.js';
 import {aggregateSongs, fetchHistoryEntries, songToQuery} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
 import {memberName, warmNames} from '../utils/member-names.js';
-import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, listPlaylists, removeSongs, requirePlaylist, songFromQueue} from '../utils/playlists.js';
+import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, requirePlaylist, songFromQueue} from '../utils/playlists.js';
+import type {SongMetadata} from '../services/player-types.js';
 import shuffle from 'array-shuffle';
 
 interface VoteSkipLike {
@@ -68,6 +69,8 @@ const songLink = (song: QueuedSong) => (song.source === MediaSource.Youtube ? `h
 export default class Dashboard {
   private readonly sessions = new Map<string, Session>();
   private readonly loginStates = new Map<string, number>();
+  // Latest background playlist import per person, shown on their page.
+  private readonly imports = new Map<string, {id: number; running: boolean; message: string}>();
   private readonly sessionFile: string;
   private readonly webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
 
@@ -76,7 +79,12 @@ export default class Dashboard {
     private readonly playerManager: PlayerManager,
     private readonly addQueryToQueue: AddQueryToQueue,
     private readonly voteSkip: VoteSkipLike | undefined,
-    private readonly options: {clientSecret: string; publicUrl?: string; dataDir: string},
+    private readonly options: {
+      clientSecret: string;
+      publicUrl?: string;
+      dataDir: string;
+      getSongs?: (query: string, limit: number) => Promise<[SongMetadata[], string]>;
+    },
   ) {
     this.sessionFile = path.join(options.dataDir, 'dashboard-sessions.json');
   }
@@ -303,6 +311,7 @@ export default class Dashboard {
         requestedBy: {id: song.requestedBy, name: name(song.requestedBy)},
       })),
       queueSize: player.queueSize(),
+      importStatus: this.imports.get(`${guild.id}:${member.id}`) ?? null,
     };
   }
 
@@ -402,6 +411,31 @@ export default class Dashboard {
         const songs = fromQueue ? [...(current ? [current] : []), ...player.getQueue()].map(songFromQueue) : [];
         const playlist = await createPlaylist(guild.id, String(body.name ?? ''), member.id, songs);
         return `Made ${playlist.name}${songs.length > 0 ? ` with ${songs.length} song${songs.length === 1 ? '' : 's'}` : ''}`;
+      }
+
+      case 'plImport': {
+        const {getSongs} = this.options;
+        if (!getSongs) {
+          throw new Error('importing isn\'t available');
+        }
+
+        const key = `${guild.id}:${member.id}`;
+        if (this.imports.get(key)?.running) {
+          throw new Error('you already have an import running; give it a minute');
+        }
+
+        const link = String(body.link ?? '').trim().slice(0, 400);
+        const status = {id: Date.now(), running: true, message: 'Importing… big playlists take a minute or two.'};
+        this.imports.set(key, status);
+        // Runs in the background: matching every song can outlast a web request.
+        void importPlaylist({guildId: guild.id, userId: member.id, link, name: String(body.name ?? ''), getSongs})
+          .then(({playlist, note}) => {
+            this.imports.set(key, {id: Date.now(), running: false, message: `Imported ${playlist.name}: ${playlist.songs.length} songs${note ? ` (${note})` : ''}`});
+          })
+          .catch((error: unknown) => {
+            this.imports.set(key, {id: Date.now(), running: false, message: `🚫 Import failed: ${error instanceof Error ? error.message : 'something went wrong'}`});
+          });
+        return status.message;
       }
 
       case 'plSave': {
