@@ -10,6 +10,10 @@ vi.mock('../src/utils/db.js', () => ({prisma: {
   listeningSession: {findMany: async () => []},
 }}));
 vi.mock('../src/inversify.config.js', () => ({default: {}}));
+vi.mock('../src/utils/lyrics.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/utils/lyrics.js')>(),
+  findLyrics: vi.fn(async ({title}: {title: string}) => ({found: true, synced: [{time: 1, text: `la la ${title}`}], plain: null, instrumental: false})),
+}));
 const pl = vi.hoisted(() => ({
   playlist: {id: 'p1', name: 'Raid Night', createdBy: 'u2', songs: [{id: 's1', title: 'Lust', artist: 'Lil Skies', length: 190, query: 'https://www.youtube.com/watch?v=abcdefghijk', thumbnail: null}]},
   deleted: [] as string[],
@@ -30,6 +34,7 @@ vi.mock('../src/utils/playlists.js', () => ({
     return {playlist: {name: 'Imported', songs: [1, 2, 3]}, note: ''};
   },
   deletePlaylist: async (id: string) => { pl.deleted.push(id); },
+  renamePlaylist: async (_g: string, _id: string, name: string) => name.trim(),
   songFromQueue: (song: {title: string}) => ({title: song.title, artist: '', query: 'q', source: 'Youtube', length: 1}),
 }));
 
@@ -54,6 +59,14 @@ const player = {
   shuffle: vi.fn(),
   removeFromQueue: vi.fn((position: number) => queue.splice(position - 1, 1)),
   refreshPlayingMessage: vi.fn(),
+  getVolume: () => 80,
+  setVolume: vi.fn(),
+  loopCurrentSong: false,
+  loopCurrentQueue: false,
+  canGoBack: () => true,
+  back: vi.fn(async () => undefined),
+  forward: vi.fn(async () => undefined),
+  seek: vi.fn(async () => undefined),
 };
 const member = (id: string, channelId: string | null) => ({id, displayName: id === 'u1' ? 'Green' : 'Pops', user: {bot: false}, voice: {channelId}, displayAvatarURL: () => 'https://cdn.discordapp.com/a.png'});
 const members = new Map([['u1', member('u1', 'vc')], ['u2', member('u2', null)]]);
@@ -233,5 +246,46 @@ describe('dashboard server', () => {
     expect(isAllowedImage('https://169.254.169.254/latest')).toBe(false);
     expect(isAllowedImage('https://evil.com/i.ytimg.com')).toBe(false);
     expect((await call('/img?u=https%3A%2F%2Fevil.com%2Fx.png')).status).toBe(400);
+  });
+
+  it('serves lyrics, artists, sessions and Wrapped for the redesigned page', async () => {
+    const lyrics = await call('/api/lyrics?guild=g1', {session});
+    expect(lyrics.json).toMatchObject({key: '0|cur|0', found: true, synced: [{time: 1, text: 'la la Free Bird'}]});
+    const artists = await call('/api/artists?guild=g1', {session});
+    expect(artists.json[0]).toMatchObject({name: 'Lil Skies', plays: 1, songs: 1});
+    const byArtist = await call('/api/history?guild=g1&artist=Lil%20Skies', {session});
+    expect(byArtist.json.map((s: {title: string}) => s.title)).toEqual(['Lust']);
+    expect((await call('/api/history?guild=g1&artist=Nobody', {session})).json).toEqual([]);
+    expect((await call('/api/sessions?guild=g1', {session})).status).toBe(200);
+    const wrapped = await call(`/api/wrapped?guild=g1&year=${new Date().getFullYear()}`, {session});
+    expect(wrapped.json).toMatchObject({plays: 1, mine: false});
+    expect(wrapped.json.topSongs[0].title).toBe('Lust');
+    const state = await call('/api/state?guild=g1', {session});
+    expect(state.json).toMatchObject({volume: 80, loop: 'off', canGoBack: true, currentKey: '0|cur|0'});
+  });
+
+  it('seeks, sets volume, loops, goes back, renames and plays now', async () => {
+    members.get('u1')!.voice.channelId = 'vc';
+    const act = async (body: Record<string, unknown>) => call('/api/action?guild=g1', {session, body});
+    expect((await act({action: 'seek', seconds: 9999})).json.ok).toBe(true);
+    expect(player.seek).toHaveBeenCalledWith(598, {preservePausedState: true});
+    await act({action: 'volume', level: 150});
+    expect(player.setVolume).toHaveBeenCalledWith(100);
+    expect((await act({action: 'loop', mode: 'queue'})).json.message).toBe('Looping the queue');
+    expect(player.loopCurrentQueue).toBe(true);
+    expect(player.loopCurrentSong).toBe(false);
+    await act({action: 'previous'});
+    expect(player.back).toHaveBeenCalled();
+    expect((await act({action: 'swap', query: 'https://evil.example/x'})).status).toBe(400);
+
+    // Green queued the current song, so play now cuts it off right away
+    player.forward.mockClear();
+    expect((await act({action: 'playNow', query: 'lust'})).json.message).toBe('Playing Lust');
+    expect(player.forward).toHaveBeenCalledWith(1);
+
+    expect((await act({action: 'plRename', id: 'p1', name: 'x'})).status).toBe(400);
+    pl.playlist.createdBy = 'u1';
+    expect((await act({action: 'plRename', id: 'p1', name: ' Boss Music '})).json.message).toBe('Renamed to Boss Music');
+    pl.playlist.createdBy = 'u2';
   });
 });

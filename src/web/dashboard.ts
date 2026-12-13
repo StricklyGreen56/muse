@@ -8,11 +8,12 @@ import PlayerManager from '../managers/player.js';
 import AddQueryToQueue from '../services/add-query-to-queue.js';
 import {MediaSource, STATUS} from '../services/player-types.js';
 import type {QueuedSong} from '../services/player-types.js';
-import {findAlternativeVersions} from '../services/youtube-api.js';
-import {aggregateSongs, fetchHistoryEntries, songToQuery} from '../utils/history.js';
+import {cleanSongQuery, findAlternativeVersions} from '../services/youtube-api.js';
+import {cleanArtistName, findLyrics} from '../utils/lyrics.js';
+import {aggregateSongs, computeWrapped, fetchHistoryEntries, fetchSessions, HistorySong, songToQuery, yearOf} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
 import {memberName, warmNames} from '../utils/member-names.js';
-import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, requirePlaylist, songFromQueue} from '../utils/playlists.js';
+import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, renamePlaylist, requirePlaylist, songFromQueue} from '../utils/playlists.js';
 import type {SongMetadata} from '../services/player-types.js';
 import shuffle from 'array-shuffle';
 
@@ -59,6 +60,8 @@ export const isAllowedImage = (raw: string) => {
     return false;
   }
 };
+
+const historyArt = (song: Pick<HistorySong, 'source' | 'url'>) => (song.source === 'Youtube' && /^[\w-]{11}$/.test(song.url) ? proxiedImage(`https://i.ytimg.com/vi/${song.url}/mqdefault.jpg`) : null);
 
 const songLink = (song: QueuedSong) => (song.source === MediaSource.Youtube ? `https://www.youtube.com/watch?v=${song.url}` : (/^https?:/.test(song.url) ? song.url : null));
 
@@ -194,21 +197,103 @@ export default class Dashboard {
     }
 
     if (route === 'GET /api/history') {
+      const artist = url.searchParams.get('artist');
       const entries = await fetchHistoryEntries({guildId: guild.id, search: url.searchParams.get('q') ?? undefined, period: 'all'});
-      const songs = aggregateSongs(entries, url.searchParams.get('sort') === 'top' ? 'top' : 'recent').slice(0, 25);
+      const songs = aggregateSongs(artist ? entries.filter(entry => cleanArtistName(entry.artist ?? '') === artist) : entries, url.searchParams.get('sort') === 'top' ? 'top' : 'recent')
+        .slice(0, Math.min(Number(url.searchParams.get('limit')) || 25, 200));
       await warmNames(guild, songs.map(song => song.lastRequestedBy));
-      return {
-        body: songs.map(song => ({
-          key: song.key,
-          query: songToQuery(song),
-          title: song.title,
-          artist: song.artist,
-          plays: song.plays,
-          lastPlayed: song.lastPlayed.toISOString(),
-          by: memberName(guild, song.lastRequestedBy),
-          art: song.source === 'Youtube' ? proxiedImage(`https://i.ytimg.com/vi/${song.url}/mqdefault.jpg`) : null,
-        })),
-      };
+      return {body: songs.map(song => this.historySong(guild, song))};
+    }
+
+    if (route === 'GET /api/artists') {
+      const entries = await fetchHistoryEntries({guildId: guild.id, period: 'all'});
+      const artists = new Map<string, {name: string; plays: number; songs: Set<string>; art: string | null; last: number}>();
+      for (const entry of entries) {
+        const name = cleanArtistName(entry.artist ?? '');
+        if (!name) {
+          continue;
+        }
+
+        const artist = artists.get(name) ?? {name, plays: 0, songs: new Set<string>(), art: historyArt(entry), last: 0};
+        artist.plays++;
+        artist.songs.add(entry.url);
+        artist.last = Math.max(artist.last, entry.startedAt.getTime());
+        artists.set(name, artist);
+      }
+
+      const sorted = [...artists.values()].sort((a, b) => url.searchParams.get('sort') === 'recent' ? b.last - a.last : b.plays - a.plays);
+      return {body: sorted.slice(0, 200).map(artist => ({name: artist.name, plays: artist.plays, songs: artist.songs.size, art: artist.art}))};
+    }
+
+    if (route === 'GET /api/sessions') {
+      const sessions = (await fetchSessions(guild.id)).slice(0, 60);
+      await warmNames(guild, sessions.flatMap(session => session.requesters));
+      return {body: sessions.map(session => ({
+        id: session.id,
+        startedAt: session.startedAt.toISOString(),
+        endedAt: session.endedAt?.toISOString() ?? null,
+        songs: session.songs,
+        people: session.requesters.map(id => memberName(guild, id)),
+        preview: session.firstTitles,
+      }))};
+    }
+
+    if (route === 'GET /api/session') {
+      const entries = await fetchHistoryEntries({guildId: guild.id, sessionId: url.searchParams.get('id') ?? '', period: 'all'});
+      const songs = aggregateSongs(entries, 'order');
+      await warmNames(guild, songs.map(song => song.lastRequestedBy));
+      return {body: songs.map(song => this.historySong(guild, song))};
+    }
+
+    if (route === 'GET /api/wrapped') {
+      const year = Number(url.searchParams.get('year')) || yearOf(new Date());
+      const mine = url.searchParams.get('me') === '1';
+      const data = computeWrapped(await fetchHistoryEntries({guildId: guild.id, userId: mine ? member.id : undefined, period: 'all'}), year);
+      await warmNames(guild, [...data.topDjs.map(dj => dj.userId), data.mostSkippedDj?.userId ?? '', data.firstSong?.requestedBy ?? '']);
+      return {body: {
+        year,
+        mine,
+        plays: data.stats.plays,
+        uniqueSongs: data.stats.uniqueSongs,
+        sessions: data.stats.sessions,
+        minutes: Math.round(data.stats.secondsListened / 60),
+        skipRate: data.stats.plays ? Math.round((data.stats.skips / data.stats.plays) * 100) : 0,
+        busiestDay: data.stats.busiestDay ?? null,
+        topSongs: data.topSongs.map(song => this.historySong(guild, song)),
+        topArtists: data.topArtists,
+        topDjs: data.topDjs.map(dj => ({name: memberName(guild, dj.userId), plays: dj.plays})),
+        longestSession: data.longestSession ? {startedAt: data.longestSession.startedAt.toISOString(), minutes: Math.round(data.longestSession.seconds / 60), songs: data.longestSession.songs} : null,
+        mostSkipped: data.mostSkipped ? this.historySong(guild, data.mostSkipped) : null,
+        mostSkippedDj: data.mostSkippedDj ? {name: memberName(guild, data.mostSkippedDj.userId), percent: Math.round((data.mostSkippedDj.skipped / data.mostSkippedDj.plays) * 100)} : null,
+        repeat: data.repeat ? {song: this.historySong(guild, data.repeat.song), day: data.repeat.day, plays: data.repeat.plays} : null,
+      }};
+    }
+
+    if (route === 'GET /api/lyrics') {
+      const current = this.playerManager.get(guild.id).getCurrent();
+      if (!current) {
+        return {body: {key: null, found: false, synced: null, plain: null, instrumental: false}};
+      }
+
+      const key = `${current.source}|${current.url}|${current.offset}`;
+      const lyrics = await findLyrics({key, title: current.title, artist: current.artist, duration: current.length});
+      return {body: {key, ...lyrics}};
+    }
+
+    if (route === 'GET /api/alternatives') {
+      const current = this.playerManager.get(guild.id).getCurrent();
+      if (!current) {
+        return {body: []};
+      }
+
+      const results = await findAlternativeVersions(cleanSongQuery(current.title, current.artist), current.url, 10);
+      return {body: results.map(result => ({
+        query: `https://www.youtube.com/watch?v=${result.id}`,
+        title: result.title,
+        artist: result.channel.replace(/\s*-\s*Topic$/i, ''),
+        duration: result.duration,
+        art: proxiedImage(`https://i.ytimg.com/vi/${result.id}/mqdefault.jpg`),
+      }))};
     }
 
     if (route === 'GET /api/search') {
@@ -267,6 +352,21 @@ export default class Dashboard {
     throw new HttpError(404, 'not found');
   }
 
+  private historySong(guild: Guild, song: HistorySong) {
+    return {
+      key: song.key,
+      query: songToQuery(song),
+      title: song.title,
+      artist: cleanArtistName(song.artist),
+      length: song.length,
+      plays: song.plays,
+      skips: song.skips,
+      lastPlayed: song.lastPlayed.toISOString(),
+      by: memberName(guild, song.lastRequestedBy),
+      art: historyArt(song),
+    };
+  }
+
   private async state(guild: Guild, member: GuildMember) {
     const player = this.playerManager.get(guild.id);
     const current = player.getCurrent();
@@ -311,6 +411,10 @@ export default class Dashboard {
         requestedBy: {id: song.requestedBy, name: name(song.requestedBy)},
       })),
       queueSize: player.queueSize(),
+      volume: player.getVolume(),
+      loop: player.loopCurrentSong ? 'song' : player.loopCurrentQueue ? 'queue' : 'off',
+      canGoBack: player.canGoBack(),
+      currentKey: current ? `${current.source}|${current.url}|${current.offset}` : null,
       importStatus: this.imports.get(`${guild.id}:${member.id}`) ?? null,
     };
   }
@@ -335,6 +439,25 @@ export default class Dashboard {
 
         const added = await this.addQueryToQueue.addFromDashboard({guild, userId: member.id, query, addToFrontOfQueue: body.playNext === true});
         return added.count === 1 ? `Added ${added.title}` : `Added ${added.title} and ${added.count - 1} more`;
+      }
+
+      case 'playNow': {
+        const query = String(body.query ?? '').trim().slice(0, 500);
+        if (!query) {
+          throw new Error('nothing to play');
+        }
+
+        const current = player.getCurrent();
+        // Cutting off someone else's song still takes a vote, so it goes next instead.
+        const canCut = Boolean(current) && inBotChannel && current!.requestedBy === member.id;
+        const added = await this.addQueryToQueue.addFromDashboard({guild, userId: member.id, query, addToFrontOfQueue: true});
+        if (canCut) {
+          await player.forward(1);
+          player.refreshPlayingMessage();
+          return `Playing ${added.title}`;
+        }
+
+        return current ? `${added.title} plays next (skipping someone else's song takes a vote)` : `Playing ${added.title}`;
       }
 
       case 'addMany': {
@@ -363,6 +486,61 @@ export default class Dashboard {
         }
 
         return 'Playing';
+      case 'seek': {
+        requireListener();
+        const current = player.getCurrent();
+        if (!current || current.isLive) {
+          throw new Error('nothing to seek in');
+        }
+
+        const seconds = Math.max(0, Math.min(Number(body.seconds) || 0, Math.max(0, current.length - 2)));
+        await player.seek(seconds, {preservePausedState: true});
+        player.refreshPlayingMessage();
+        return `Jumped to ${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+      }
+
+      case 'volume': {
+        requireListener();
+        const level = Math.max(0, Math.min(100, Math.round(Number(body.level))));
+        if (!Number.isFinite(level)) {
+          throw new Error('bad volume');
+        }
+
+        player.setVolume(level);
+        return `Volume ${level}%`;
+      }
+
+      case 'previous':
+        requireListener();
+        if (!player.canGoBack()) {
+          throw new Error('nothing before this song');
+        }
+
+        await player.back();
+        player.refreshPlayingMessage();
+        return 'Previous song';
+      case 'loop': {
+        requireListener();
+        const mode = String(body.mode ?? 'off');
+        player.loopCurrentSong = mode === 'song';
+        player.loopCurrentQueue = mode === 'queue';
+        player.refreshPlayingMessage();
+        return mode === 'song' ? 'Looping this song' : mode === 'queue' ? 'Looping the queue' : 'Loop off';
+      }
+
+      case 'swap': {
+        requireListener();
+        const query = String(body.query ?? '');
+        if (!/^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/.test(query)) {
+          throw new Error('pick one of the listed versions');
+        }
+
+        const added = await this.addQueryToQueue.addFromDashboard({guild, userId: member.id, queries: [query], addToFrontOfQueue: true});
+        await player.forward(1);
+        player.refreshPlayingMessage();
+        return `Swapped in ${added.title}`;
+      }
+
       case 'shuffle':
         requireListener();
         player.shuffle();
@@ -465,6 +643,16 @@ export default class Dashboard {
 
         await removeSongs(playlist.id, [String(body.songId ?? '')]);
         return 'Removed from the playlist';
+      }
+
+      case 'plRename': {
+        const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
+        if (!canEditPlaylist(member, playlist)) {
+          throw new Error('only the person who made this playlist (or a server manager) can rename it');
+        }
+
+        const name = await renamePlaylist(guild.id, playlist.id, String(body.name ?? ''));
+        return `Renamed to ${name}`;
       }
 
       case 'plDelete': {
