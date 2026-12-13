@@ -83,7 +83,7 @@ const client = {application: {id: 'app1'}, user: {id: 'app1'}, guilds: {cache: n
 const catalog = {
   search: async () => ({artists: [{id: 'art1', name: 'Static Pines', image: 'https://i.scdn.co/image/a', genres: [], url: 'u'}], albums: []}),
   findArtist: async (name: string) => (name === 'Static Pines' ? {id: 'art1'} : null),
-  artistPage: async () => ({artist: {id: 'art1', name: 'Static Pines', image: null, genres: [], url: 'u'}, top: [], albums: [{id: 'alb1', name: 'Northern Lights', art: 'https://i.scdn.co/image/b'}]}),
+  artistPage: async () => ({artist: {id: 'art1', name: 'Static Pines', image: null, genres: [], url: 'u'}, top: [], albums: [{id: 'alb1', name: 'Northern Lights', art: 'https://i.scdn.co/image/b'}], problems: []}),
   album: async () => { throw new Error('boom'); },
 };
 const addFromDashboard = vi.fn(async () => ({title: 'Lust', count: 1}));
@@ -299,9 +299,10 @@ describe('dashboard server', () => {
     const search = await call('/api/spotify/search?guild=g1&q=static', {session});
     expect(search.json.artists[0].image).toBe('/img?u=' + encodeURIComponent('https://i.scdn.co/image/a'));
     expect((await call('/api/spotify/artist?guild=g1&name=Static%20Pines', {session})).json.albums[0].art).toBe('/img?u=' + encodeURIComponent('https://i.scdn.co/image/b'));
-    expect((await call('/api/spotify/artist?guild=g1&name=Nobody', {session})).json).toEqual({artist: null, top: [], albums: []});
+    expect((await call('/api/spotify/artist?guild=g1&name=Nobody', {session})).json).toEqual({artist: null, top: [], albums: [], problems: []});
     const failed = await call('/api/spotify/album?guild=g1&id=abcdefghij12', {session});
-    expect(failed.status).toBe(502);
+    expect(failed.status).toBe(200);
+    expect(failed.json.spotifyError).toBe('boom');
     expect((await call('/api/spotify/album?guild=g1&id=../../x', {session})).status).toBe(400);
 
     const saved = await call('/api/action?guild=g1', {session, body: {action: 'plSaveMany', id: 'p1', songs: [

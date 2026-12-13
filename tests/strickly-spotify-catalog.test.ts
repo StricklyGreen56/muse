@@ -73,4 +73,28 @@ describe('Spotify catalog for the dashboard', () => {
     const parsed = parseSpotifyEmbed(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(data)}</script>`);
     expect(parsed?.tracks).toEqual([{id: 'abc123', durationMs: 150000, name: 'Neon Harbor', artist: 'Static Pines'}]);
   });
+
+  it('keeps the rest of the artist page when albums fail, and retries albums in small pages on a 400', async () => {
+    const client = makeClient();
+    client.getArtistAlbums.mockRejectedValue(Object.assign(new Error('x'), {statusCode: 403, body: {error: {message: 'Forbidden'}}}));
+    const page = await new SpotifyCatalog(client as never, async () => null).artistPage('art1');
+    expect(page.artist?.name).toBe('Static Pines');
+    expect(page.top.length).toBeGreaterThan(0);
+    expect(page.albums).toEqual([]);
+    expect(page.problems).toEqual(['albums: 403 Forbidden']);
+
+    const retry = makeClient();
+    const ok = await retry.getArtistAlbums();
+    retry.getArtistAlbums.mockReset();
+    retry.getArtistAlbums.mockImplementation(async (_id: string, options: {limit: number}) => {
+      if (options.limit > 10) {
+        throw Object.assign(new Error('bad'), {statusCode: 400, body: {error: {message: 'Invalid limit'}}});
+      }
+
+      return ok;
+    });
+    const small = await new SpotifyCatalog(retry as never, async () => null).artistPage('art1');
+    expect(small.albums.length).toBe(5);
+    expect(small.problems).toEqual([]);
+  });
 });

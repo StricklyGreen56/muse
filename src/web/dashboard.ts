@@ -11,6 +11,7 @@ import type {QueuedSong} from '../services/player-types.js';
 import {cleanSongQuery, findAlternativeVersions} from '../services/youtube-api.js';
 import {cleanArtistName, findLyrics} from '../utils/lyrics.js';
 import type SpotifyCatalog from '../services/spotify-catalog.js';
+import {spotifyError} from '../services/spotify-catalog.js';
 import type {CatalogAlbum, CatalogArtist, CatalogTrack} from '../services/spotify-catalog.js';
 import {aggregateSongs, computeWrapped, fetchHistoryEntries, fetchSessions, HistorySong, songToQuery, yearOf} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
@@ -305,18 +306,18 @@ export default class Dashboard {
         }
 
         if (route === 'GET /api/spotify/artist') {
+          const name = (url.searchParams.get('name') ?? '').trim();
           let artistId = validId ? id : null;
           if (!artistId) {
-            const name = (url.searchParams.get('name') ?? '').trim();
             artistId = name ? (await spotify.findArtist(name))?.id ?? null : null;
           }
 
           if (!artistId) {
-            return {body: {artist: null, top: [], albums: []}};
+            return {body: {artist: null, top: [], albums: [], problems: []}};
           }
 
-          const page = await spotify.artistPage(artistId);
-          return {body: {artist: artistOut(page.artist), top: page.top.map(trackOut), albums: page.albums.map(albumOut)}};
+          const page = await spotify.artistPage(artistId, name);
+          return {body: {artist: page.artist ? artistOut(page.artist) : null, top: page.top.map(trackOut), albums: page.albums.map(albumOut), problems: page.problems}};
         }
 
         if (route === 'GET /api/spotify/album' && validId) {
@@ -328,8 +329,9 @@ export default class Dashboard {
           throw error;
         }
 
-        console.error('Spotify lookup failed:', error);
-        throw new HttpError(502, 'Spotify didn\'t answer, try again in a moment');
+        const reason = spotifyError(error);
+        console.error(`Spotify lookup failed (${route}): ${reason}`);
+        return {body: {spotifyError: reason, artist: null, top: [], albums: [], problems: [reason], artists: [], album: null, tracks: []}};
       }
 
       throw new HttpError(400, 'bad Spotify request');

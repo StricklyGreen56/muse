@@ -37,9 +37,9 @@ interface Wrapped {
 interface SpTrack {id: string; query: string; title: string; artist: string; artists: string[]; length: number; explicit: boolean; art: string | null; albumId: string | null; number?: number}
 interface SpAlbum {id: string; name: string; kind: 'Album' | 'Single' | 'EP' | 'Compilation'; year: string; artist: string; artistId: string | null; art: string | null; total: number; url: string}
 interface SpArtist {id: string; name: string; image: string | null; genres: string[]; url: string}
-interface ArtistPage {artist: SpArtist | null; top: SpTrack[]; albums: SpAlbum[]}
+interface ArtistPage {artist: SpArtist | null; top: SpTrack[]; albums: SpAlbum[]; problems?: string[]; spotifyError?: string}
 interface ArtistDetail {history: HistorySong[]; spotify: ArtistPage | null; spotifyError: string | null}
-interface AlbumDetail {album: SpAlbum; tracks: SpTrack[]}
+interface AlbumDetail {album: SpAlbum | null; tracks: SpTrack[]; spotifyError?: string}
 
 /** A song row anywhere on the page, with where it came from (decides its menu). */
 interface Row {
@@ -379,7 +379,14 @@ const saveToItems = (songs: SongSource): MenuItem[] => [
   }})),
 ];
 
-const albumTracks = async (album: SpAlbum) => (await api<AlbumDetail>(g(`/api/spotify/album?id=${album.id}`))).tracks;
+const albumTracks = async (album: SpAlbum) => {
+  const found = await api<AlbumDetail>(g(`/api/spotify/album?id=${album.id}`));
+  if (found.spotifyError) {
+    throw new Error(`Spotify: ${found.spotifyError}`);
+  }
+
+  return found.tracks;
+};
 
 function albumMenu(album: SpAlbum): MenuItem[] {
   return [
@@ -838,8 +845,11 @@ function artistView(): Node[] {
     );
   }
 
-  if (!page?.artist) {
-    sections.push(el('p', {class: 'empty'}, data?.spotifyError ? `Couldn't reach Spotify: ${data.spotifyError}` : 'Couldn\'t find this artist on Spotify.'));
+  const problems = [...(page?.problems ?? []), ...(data?.spotifyError ? [data.spotifyError] : [])];
+  if (problems.length) {
+    sections.push(el('p', {class: 'empty'}, `Spotify had a problem: ${[...new Set(problems)].join(' · ')}`));
+  } else if (!page?.artist) {
+    sections.push(el('p', {class: 'empty'}, 'Couldn\'t find this artist on Spotify.'));
   }
 
   sections.push(el('h2', {}, 'Played on this server'), history.length ? trackList(fromHistory(history, s => plural(s.plays, 'play')), {colTitle: 'Plays'}) : el('p', {class: 'empty'}, 'Nothing by this artist has played here yet.'));
@@ -856,11 +866,12 @@ function artistView(): Node[] {
 
 function albumView(): Node[] {
   const data = detail as AlbumDetail | null;
-  if (!data) {
-    return [el('p', {class: 'empty section'}, 'That album couldn\'t be loaded.')];
+  if (!data?.album) {
+    return [el('p', {class: 'empty section'}, `That album couldn't be loaded${data?.spotifyError ? ` (Spotify: ${data.spotifyError})` : ''}.`)];
   }
 
-  const {album, tracks} = data;
+  const {tracks} = data;
+  const {album} = data;
   const total = tracks.reduce((sum, t) => sum + t.length, 0);
   const songs = (): SongLike[] => tracks.map(t => ({query: t.query, title: t.title, artist: t.artist, length: t.length, art: t.art ?? album.art}));
   const more = iconButton('more', 'Album options', event => {
