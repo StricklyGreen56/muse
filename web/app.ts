@@ -109,6 +109,9 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
   return node;
 };
 
+/** "3:45" or "1:02:03" to seconds; 0 when unknown. */
+const clockSeconds = (clock: string) => (clock ?? '').split(':').reduce((total, part) => (total * 60) + (Number(part) || 0), 0);
+
 const time = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds || 0));
   const h = Math.floor(s / 3600);
@@ -752,7 +755,7 @@ function searchView(): Node[] {
       el('b', {}, artist.name), el('span', {class: 'muted'}, 'Artist')))) : null,
     !isLink && searchSpotify.albums.length ? el('h2', {}, 'Albums') : null,
     !isLink && searchSpotify.albums.length ? albumCards(searchSpotify.albums, a => [a.year, a.artist].filter(Boolean).join(' · ')) : null,
-    searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist, art: hit.art, ctx: 'search' as const, col: hit.duration})), {colTitle: 'Length'})) : null,
+    searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist || 'Unknown artist', art: hit.art, ctx: 'search' as const, length: clockSeconds(hit.duration)})), {colTitle: ''})) : null,
     !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a song or playlist link to add or import it.') : null)];
 }
 

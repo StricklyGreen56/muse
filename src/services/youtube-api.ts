@@ -13,6 +13,9 @@ import {buildAudioFallbackQuery, rankAudioFallbackCandidates} from '../utils/you
 import {execa} from 'execa';
 import {getExecutable} from '../utils/yt-dlp.js';
 
+// Set by the YouTube API service so search results can be filled in without injecting it everywhere.
+let detailsKey = '';
+
 interface SearchHit {
   id: string;
   title?: string;
@@ -160,6 +163,7 @@ export default class {
 
   constructor(@inject(TYPES.Config) config: Config, @inject(TYPES.KeyValueCache) cache: KeyValueCacheProvider) {
     this.youtubeKey = config.YOUTUBE_API_KEY;
+    detailsKey = this.youtubeKey;
     this.cache = cache;
 
     this.got = got.extend({
@@ -509,7 +513,65 @@ export const cleanSongQuery = (title: string, artist: string) => {
   return `${cleanTitle}${titleHasArtist || !cleanArtist ? '' : ` ${cleanArtist}`}`.trim();
 };
 
-/** Other uploads of a song from YouTube Music and YouTube, without using the API quota. */
+/** Seconds (or "245.0") as m:ss / h:mm:ss, the way YouTube shows lengths. */
+export const formatDuration = (seconds: number) => {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return '';
+  }
+
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+};
+
+/**
+ * YouTube Music search results from yt-dlp only carry an id and a title, so the
+ * artist and length come back blank. One videos.list call (1 quota unit for up
+ * to 50 videos) fills them in.
+ */
+const fillMissingDetails = async (hits: AlternativeVersion[]) => {
+  const missing = hits.filter(hit => !hit.channel || !hit.duration || hit.title === 'Untitled').map(hit => hit.id);
+  if (missing.length === 0 || !detailsKey) {
+    return;
+  }
+
+  try {
+    const response = await got('https://www.googleapis.com/youtube/v3/videos', {
+      searchParams: {part: 'snippet,contentDetails', id: missing.slice(0, 50).join(','), key: detailsKey},
+      timeout: {request: 10_000},
+    }).json<{items?: Array<{id: string; snippet?: {title?: string; channelTitle?: string}; contentDetails?: {duration?: string}}>}>();
+
+    const byId = new Map((response.items ?? []).map(item => [item.id, item]));
+    for (const hit of hits) {
+      const item = byId.get(hit.id);
+      if (!item) {
+        continue;
+      }
+
+      if (!hit.channel && item.snippet?.channelTitle) {
+        hit.channel = item.snippet.channelTitle;
+      }
+
+      if (hit.title === 'Untitled' && item.snippet?.title) {
+        hit.title = item.snippet.title;
+      }
+
+      if (!hit.duration && item.contentDetails?.duration) {
+        try {
+          hit.duration = formatDuration(toSeconds(parse(item.contentDetails.duration)));
+        } catch {
+          // Live streams and premieres have no usable length.
+        }
+      }
+    }
+  } catch (error: unknown) {
+    console.error(`Could not look up artist/length for search results: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
+
+/** Other uploads of a song from YouTube Music and YouTube, without using the API quota for the search itself. */
 export const findAlternativeVersions = async (query: string, excludeId?: string, limit = 10): Promise<AlternativeVersion[]> => {
   const targets = [
     `https://music.youtube.com/search?q=${encodeURIComponent(query)}#songs`,
@@ -517,7 +579,7 @@ export const findAlternativeVersions = async (query: string, excludeId?: string,
   ];
   const results = await ytDlpSearchLimit(async () => Promise.all(targets.map(async target => {
     try {
-      const {stdout} = await execa(getExecutable(), ['--flat-playlist', '-I', '1:10', '--print', '%(id)s|||%(title)s|||%(channel)s|||%(duration_string)s', target], {timeout: 30_000});
+      const {stdout} = await execa(getExecutable(), ['--flat-playlist', '-I', '1:10', '--print', '%(id)s|||%(title)s|||%(channel,uploader)s|||%(duration)s', target], {timeout: 30_000});
       return stdout.split('\n')
         .map(line => line.trim().split('|||'))
         .filter(([id]) => /^[\w-]{11}$/.test(id ?? ''))
@@ -525,7 +587,7 @@ export const findAlternativeVersions = async (query: string, excludeId?: string,
           id,
           title: title && title !== 'NA' ? title : 'Untitled',
           channel: channel && channel !== 'NA' ? channel : '',
-          duration: duration && duration !== 'NA' ? duration : '',
+          duration: duration && duration !== 'NA' ? formatDuration(Number(duration)) : '',
         }));
     } catch {
       return [];
@@ -536,7 +598,7 @@ export const findAlternativeVersions = async (query: string, excludeId?: string,
   const flat = results.flat();
   const order = rankSearchHits(flat, undefined, query);
   flat.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-  return flat.filter(hit => {
+  const picked = flat.filter(hit => {
     if (seen.has(hit.id)) {
       return false;
     }
@@ -544,4 +606,7 @@ export const findAlternativeVersions = async (query: string, excludeId?: string,
     seen.add(hit.id);
     return true;
   }).slice(0, limit);
+
+  await fillMissingDetails(picked);
+  return picked;
 };
