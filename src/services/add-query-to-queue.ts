@@ -295,7 +295,7 @@ export default class AddQueryToQueue {
   }
 
   private dashboardChannel(guild: Guild, preferredIds: Array<string | null | undefined>): GuildTextBasedChannel | undefined {
-    const me = guild.members.me;
+    const {me} = guild.members;
     const canPost = (channel: unknown): channel is GuildTextBasedChannel => {
       const text = channel as GuildTextBasedChannel | undefined;
       return Boolean(text?.isTextBased?.() && me && text.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]));

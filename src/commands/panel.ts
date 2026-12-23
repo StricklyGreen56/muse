@@ -102,7 +102,7 @@ export default class implements Command {
   }
 
   public async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    const channel = interaction.channel;
+    const {channel} = interaction;
     if (!channel || !('send' in channel)) {
       throw new Error('run this in a text channel');
     }

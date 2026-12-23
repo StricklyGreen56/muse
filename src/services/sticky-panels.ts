@@ -13,7 +13,7 @@ const MIN_GAP_MS = 10_000;
  * once the channel goes quiet for a few seconds.
  */
 export default class StickyPanels {
-  private readonly panels = new Map<string, string>(); // channelId -> panel messageId
+  private readonly panels = new Map<string, string>(); // Panel message ID by channel ID
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly lastRepost = new Map<string, number>();
   private readonly busy = new Set<string>();
@@ -97,7 +97,7 @@ export default class StickyPanels {
       }
 
       if (channel.lastMessageId === oldId) {
-        return; // already at the bottom
+        return; // Already at the bottom
       }
 
       const fresh = await channel.send(this.buildPanel());

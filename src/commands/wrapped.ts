@@ -42,7 +42,7 @@ export const buildWrappedSlides = (data: WrappedData, who: string, personal: boo
   const slide = (title: string, description: string) => slides.push(new EmbedBuilder().setTitle(title).setDescription(description.slice(0, 4096)));
 
   slide(`🎁 ${who} Wrapped ${year}`, [
-    personal ? `Here's your year in music on the server.` : `Here's the server's year in music.`,
+    personal ? 'Here\'s your year in music on the server.' : 'Here\'s the server\'s year in music.',
     '',
     `🎵 **${plural(stats.plays, 'song')}** played`,
     `⏱️ **${formatDuration(stats.secondsListened)}** of listening`,

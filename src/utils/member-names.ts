@@ -13,6 +13,8 @@ const pending = new Map<string, Promise<string>>();
 const key = (guildId: string, userId: string) => `${guildId}:${userId}`;
 
 /** Server nickname, then Discord display name, then username. */
+// Blank names should fall through too, so `??` would be wrong here.
+// eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
 export const pickName = (member: RawMember): string | undefined => member.nick?.trim() || member.user?.global_name?.trim() || member.user?.username;
 
 /**

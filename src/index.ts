@@ -47,6 +47,7 @@ const startDashboard = async (config: Config) => {
     voteSkip as unknown as ConstructorParameters<typeof Dashboard>[3],
     {
       clientSecret,
+      // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
       publicUrl: process.env.DASHBOARD_URL?.trim().replace(/\/+$/, '') || undefined,
       dataDir: config.DATA_DIR,
       getSongs: async (query, limit) => container.get<GetSongs>(TYPES.Services.GetSongs).getSongs(query, limit, false),

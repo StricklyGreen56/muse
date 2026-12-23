@@ -7,7 +7,7 @@ import {Client, Guild, GuildMember, VoiceChannel} from 'discord.js';
 import PlayerManager from '../managers/player.js';
 import AddQueryToQueue from '../services/add-query-to-queue.js';
 import {MediaSource, STATUS} from '../services/player-types.js';
-import type {QueuedSong} from '../services/player-types.js';
+import type {QueuedSong, SongMetadata} from '../services/player-types.js';
 import {cleanSongQuery, findAlternativeVersions} from '../services/youtube-api.js';
 import {cleanArtistName, findLyrics} from '../utils/lyrics.js';
 import type SpotifyCatalog from '../services/spotify-catalog.js';
@@ -17,7 +17,6 @@ import {aggregateSongs, computeWrapped, fetchHistoryEntries, fetchSessions, Hist
 import {resolvePositions} from '../commands/remove.js';
 import {memberName, warmNames} from '../utils/member-names.js';
 import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, renamePlaylist, requirePlaylist, songFromQueue} from '../utils/playlists.js';
-import type {SongMetadata} from '../services/player-types.js';
 import shuffle from 'array-shuffle';
 
 interface VoteSkipLike {
@@ -838,7 +837,7 @@ export default class Dashboard {
     this.sessions.set(id, {
       userId: user.id,
       name: user.global_name ?? user.username,
-      avatar: user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64` : `https://cdn.discordapp.com/embed/avatars/${/^\d+$/.test(user.id) ? Number(BigInt(user.id) >> 22n) % 6 : 0}.png`,
+      avatar: user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64` : `https://cdn.discordapp.com/embed/avatars/${/^\d+$/.test(user.id) ? Number(BigInt(user.id) / 4_194_304n) % 6 : 0}.png`,
       expires: Date.now() + (SESSION_DAYS * 86_400_000),
     });
     await this.saveSessions();

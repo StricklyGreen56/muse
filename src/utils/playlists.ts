@@ -188,6 +188,8 @@ export const importPlaylist = async ({guildId, userId, link, name, getSongs}: {
 
   const title = cleanPlaylistName(name ?? '') || cleanPlaylistName(songs[0].playlist?.title ?? '') || 'Imported playlist';
   let finalName = title;
+  // Names are tried one at a time until a free one turns up.
+  // eslint-disable-next-line no-await-in-loop
   for (let n = 2; await getPlaylist(guildId, finalName); n++) {
     finalName = cleanPlaylistName(`${title.slice(0, NAME_MAX - 4)} (${n})`);
   }
