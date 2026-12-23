@@ -166,7 +166,7 @@ export const songFromMetadata = (song: SongMetadata): PlaylistSongInput => ({
 });
 
 /**
- * Turns a Spotify / YouTube / SoundCloud playlist (or album) link into a saved
+ * Turns a Spotify / YouTube / SoundCloud / Bandcamp playlist (or album) link into a saved
  * server playlist, reusing the same lookup /play uses.
  */
 export const importPlaylist = async ({guildId, userId, link, name, getSongs}: {
@@ -178,7 +178,7 @@ export const importPlaylist = async ({guildId, userId, link, name, getSongs}: {
 }) => {
   const url = link.trim();
   if (!/^(https?:\/\/|spotify:)/.test(url)) {
-    throw new Error('paste a Spotify, YouTube or SoundCloud playlist link');
+    throw new Error('paste a Spotify, YouTube, SoundCloud or Bandcamp playlist or album link');
   }
 
   const [songs, note] = await getSongs(url, MAX_IMPORT);

@@ -107,7 +107,7 @@ import Player, {
 } from '../src/services/player.js';
 import ThirdParty from '../src/services/third-party.js';
 import prepareYtDlp from '../src/utils/prepare-yt-dlp.js';
-import {getExecutable, getSoundCloudMetadata, getSoundCloudMediaSource, getYouTubeMediaSource, getYtDlpVersion, updateYtDlp, YtDlpMediaUnavailableError} from '../src/utils/yt-dlp.js';
+import {getExecutable, getWebMetadata, getWebMediaSource, getYouTubeMediaSource, getYtDlpVersion, updateYtDlp, YtDlpMediaUnavailableError} from '../src/utils/yt-dlp.js';
 
 const GUILD_ID = 'guild-id';
 const ORIGINAL_ENV = {
@@ -451,7 +451,7 @@ describe('OPS-11 yt-dlp extraction and ffmpeg handoff', () => {
     process.env.YT_DLP_COOKIES_PATH = '/missing/youtube-only-cookies';
     const metadata = {title: 'Album', entries: [{title: 'Track', url: 'https://soundcloud.com/artist/track'}]};
     dependencyMocks.execa.mockResolvedValue({stdout: JSON.stringify(metadata)});
-    await expect(getSoundCloudMetadata('https://soundcloud.com/artist/sets/album', 3)).resolves.toEqual(metadata);
+    await expect(getWebMetadata('https://soundcloud.com/artist/sets/album', 3)).resolves.toEqual(metadata);
     const args = dependencyMocks.execa.mock.calls[0][1] as string[];
     expect(args).toEqual(expect.arrayContaining(['--flat-playlist', '--playlist-end', '3']));
     expect(args).not.toContain('--check-formats');
@@ -461,21 +461,22 @@ describe('OPS-11 yt-dlp extraction and ffmpeg handoff', () => {
 
   it('rejects collection results when resolving an individual SoundCloud audio stream', async () => {
     dependencyMocks.execa.mockResolvedValue({stdout: JSON.stringify({entries: [], url: 'https://soundcloud.com/artist'})});
-    await expect(getSoundCloudMediaSource('https://soundcloud.com/artist')).rejects.toThrow('playable media URL');
+    await expect(getWebMediaSource('https://soundcloud.com/artist')).rejects.toThrow('playable media URL');
   });
 
   it.each([
     'ERROR: [soundcloud] 123: This video is DRM protected',
     'ERROR: [soundcloud] artist/removed: Unable to download JSON metadata: HTTP Error 404: Not Found',
+    'ERROR: [Bandcamp] removed: Unable to download webpage: HTTP Error 404: Not Found',
   ])('classifies permanent SoundCloud extraction failure as unplayable: %s', async stderr => {
     dependencyMocks.execa.mockRejectedValue({stderr});
-    await expect(getSoundCloudMediaSource('https://soundcloud.com/artist/protected'))
+    await expect(getWebMediaSource('https://soundcloud.com/artist/protected'))
       .rejects.toBeInstanceOf(YtDlpMediaUnavailableError);
   });
 
   it('preserves temporary SoundCloud failures for retry', async () => {
     dependencyMocks.execa.mockRejectedValue({stderr: 'ERROR: [soundcloud] 123: HTTP Error 429: Too Many Requests'});
-    await expect(getSoundCloudMediaSource('https://soundcloud.com/artist/track'))
+    await expect(getWebMediaSource('https://soundcloud.com/artist/track'))
       .rejects.not.toBeInstanceOf(YtDlpMediaUnavailableError);
   });
 
@@ -600,7 +601,7 @@ describe('OPS-11 yt-dlp extraction and ffmpeg handoff', () => {
   it('does not retry flat metadata extraction for an unavailable requested format', async () => {
     dependencyMocks.execa.mockRejectedValue({stderr: 'ERROR: Requested format is not available'});
 
-    await expect(getSoundCloudMetadata('https://soundcloud.com/artist/sets/album', 3)).rejects.toThrow('Requested format is not available');
+    await expect(getWebMetadata('https://soundcloud.com/artist/sets/album', 3)).rejects.toThrow('Requested format is not available');
 
     expect(dependencyMocks.execa).toHaveBeenCalledOnce();
     expect(dependencyMocks.execa.mock.calls[0][1]).not.toContain('--no-check-formats');
@@ -639,6 +640,9 @@ describe('OPS-11 yt-dlp extraction and ffmpeg handoff', () => {
   it.each([
     [MediaSource.Youtube, 'abcdefghijk', 'https://www.youtube.com/watch?v=abcdefghijk'],
     [MediaSource.SoundCloud, 'https://soundcloud.com/artist/track', 'https://soundcloud.com/artist/track'],
+    [MediaSource.Web, 'https://a.bandcamp.com/track/x', 'https://a.bandcamp.com/track/x'],
+    [MediaSource.Web, 'https://vimeo.com/22439234', 'https://player.vimeo.com/video/22439234'],
+    [MediaSource.Web, 'https://vimeo.com/22439234/ab12cd?share=copy', 'https://player.vimeo.com/video/22439234?h=ab12cd'],
   ])('requests format validation and hands fresh media and normalized headers to ffmpeg for source %s', async (source, url, extractionUrl) => {
     process.env.YT_DLP_PATH = '/fake/yt-dlp';
     const fileCache = {
@@ -1425,7 +1429,7 @@ describe('OPS-12 optional Spotify bindings', () => {
     expect(container.isBound(TYPES.ThirdParty)).toBe(true);
     expect(container.isBound(TYPES.Services.YoutubeAPI)).toBe(true);
     expect(container.isBound(TYPES.Services.GetSongs)).toBe(true);
-    expect(queryOption?.description).toBe('YouTube URL, Spotify URL, or search query');
+    expect(queryOption?.description).toContain('Spotify');
   });
 
   it.each([
@@ -1445,7 +1449,7 @@ describe('OPS-12 optional Spotify bindings', () => {
     expect(container.isBound(TYPES.ThirdParty)).toBe(false);
     expect(container.isBound(TYPES.Services.YoutubeAPI)).toBe(true);
     expect(container.isBound(TYPES.Services.GetSongs)).toBe(true);
-    expect(queryOption?.description).toBe('YouTube URL or search query');
+    expect(queryOption?.description).not.toContain('Spotify');
   });
 });
 

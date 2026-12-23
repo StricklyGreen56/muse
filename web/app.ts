@@ -500,7 +500,7 @@ function newPlaylistDialog(songs: SongLike[] = [], fromQueue = false) {
   });
 }
 
-const importDialog = () => formDialog('Import a playlist', 'Spotify, YouTube or SoundCloud playlist link', '', 'Import', async link => {
+const importDialog = () => formDialog('Import a playlist', 'Spotify, YouTube, SoundCloud or Bandcamp link', '', 'Import', async link => {
   try {
     const result = await api<{message: string; state: State}>(g('/api/action'), {action: 'plImport', link});
     state = result.state;
@@ -756,7 +756,7 @@ function searchView(): Node[] {
     !isLink && searchSpotify.albums.length ? el('h2', {}, 'Albums') : null,
     !isLink && searchSpotify.albums.length ? albumCards(searchSpotify.albums, a => [a.year, a.artist].filter(Boolean).join(' · ')) : null,
     searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist || 'Unknown artist', art: hit.art, ctx: 'search' as const, length: clockSeconds(hit.duration)})), {colTitle: ''})) : null,
-    !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a song or playlist link to add or import it.') : null)];
+    !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a link to add or import it: YouTube, Spotify, SoundCloud, Bandcamp, Mixcloud, Vimeo, an audio file, or a file posted in Discord.') : null)];
 }
 
 function playlistView(): Node[] {

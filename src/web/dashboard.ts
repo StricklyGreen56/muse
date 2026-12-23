@@ -38,7 +38,7 @@ class HttpError extends Error {
 }
 
 const SESSION_DAYS = 30;
-const IMAGE_HOSTS = [/^i\d?\.ytimg\.com$/, /^cdn\.discordapp\.com$/, /^media\.discordapp\.net$/, /^i\.scdn\.co$/, /\.sndcdn\.com$/, /^lh3\.googleusercontent\.com$/, /^yt3\.ggpht\.com$/];
+const IMAGE_HOSTS = [/^i\d?\.ytimg\.com$/, /^cdn\.discordapp\.com$/, /^media\.discordapp\.net$/, /^i\.scdn\.co$/, /\.sndcdn\.com$/, /^lh3\.googleusercontent\.com$/, /^yt3\.ggpht\.com$/, /^f\d\.bcbits\.com$/, /^thumbnailer\.mixcloud\.com$/, /^i\.vimeocdn\.com$/];
 const STATIC_FILES: Record<string, string> = {
   '/': 'index.html',
   '/index.html': 'index.html',
@@ -51,9 +51,6 @@ const CONTENT_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
 };
 
-/** Image URLs shown in the page go through /img so they also load inside a Discord Activity. */
-export const proxiedImage = (url?: string | null) => (url ? `/img?u=${encodeURIComponent(url)}` : null);
-
 export const isAllowedImage = (raw: string) => {
   try {
     const url = new URL(raw);
@@ -62,6 +59,12 @@ export const isAllowedImage = (raw: string) => {
     return false;
   }
 };
+
+/**
+ * Image URLs shown in the page go through /img so they also load inside a Discord Activity.
+ * Artwork from a site /img won't fetch is left out, so the page shows its placeholder.
+ */
+export const proxiedImage = (url?: string | null) => (url && isAllowedImage(url) ? `/img?u=${encodeURIComponent(url)}` : null);
 
 /** Turns a /img?u=... address from the page back into the original image URL, if it's one we'd show. */
 const unproxiedImage = (art: unknown) => {

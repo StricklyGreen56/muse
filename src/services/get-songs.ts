@@ -6,8 +6,46 @@ import ffmpeg from 'fluent-ffmpeg';
 import YoutubeAPI from './youtube-api.js';
 import SpotifyAPI, {SpotifyTrack} from './spotify-api.js';
 import {URL} from 'node:url';
-import {getSoundCloudMetadata, YtDlpMediaUnavailableError} from '../utils/yt-dlp.js';
+import {getWebMetadata, YtDlpMediaUnavailableError} from '../utils/yt-dlp.js';
+import {isDiscordAttachment, plainAttachmentUrl, signedAttachmentUrl} from '../utils/discord-attachments.js';
+import {assertPublicUrl} from '../utils/public-url.js';
+import debug from '../utils/debug.js';
 import pLimit from 'p-limit';
+
+const PROBE_TIMEOUT_MICROSECONDS = 15_000_000;
+
+// Sites that never serve audio at the page address, so yt-dlp reads them straight away.
+const YT_DLP_HOSTS = /(^|\.)(bandcamp\.com|mixcloud\.com|vimeo\.com)$/;
+
+class NoAudioError extends Error {}
+
+/** "My_Song.mp3" -> "My Song" */
+const fileTitle = (url: string) => {
+  const {pathname, hostname} = new URL(url);
+  let name = pathname.split('/').pop() ?? '';
+  try {
+    name = decodeURIComponent(name);
+  } catch {}
+
+  return name.replace(/\.\w{2,5}$/, '').replace(/_+/g, ' ').trim() || hostname;
+};
+
+const webPageProblem = ({hostname}: URL, detail: string) => {
+  const site = hostname.replace(/^www\./, '');
+  if (/logged-in|log ?in|sign in|--cookies|private/i.test(detail)) {
+    return `${site} only plays that for people who are logged in, so I can't`;
+  }
+
+  if (detail.includes('DRM')) {
+    return `${site} copy-protects that one, so I can't play it`;
+  }
+
+  if (/HTTP Error (404|410)/.test(detail)) {
+    return `${site} says that page doesn't exist`;
+  }
+
+  return `I couldn't find anything to play at that ${site} link`;
+};
 
 @injectable()
 export default class {
@@ -50,6 +88,7 @@ export default class {
       'www.youtube.com',
       'youtu.be',
       'youtube.com',
+      'm.youtube.com',
       'music.youtube.com',
       'www.music.youtube.com',
     ];
@@ -70,7 +109,7 @@ export default class {
         }
       }
     } else if (['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com', 'snd.sc'].includes(url.host)) {
-      newSongs.push(...await this.soundCloudSource(url.href, playlistLimit));
+      newSongs.push(...(await this.ytDlpSource(url.href, playlistLimit, MediaSource.SoundCloud))[0]);
     } else if (url.protocol === 'spotify:' || url.host === 'open.spotify.com') {
       if (this.spotifyAPI === undefined) {
         throw new Error('Spotify is not enabled!');
@@ -96,13 +135,13 @@ export default class {
 
       newSongs.push(...convertedSongs);
     } else {
-      const song = await this.httpLiveStream(query);
-
-      if (song) {
-        newSongs.push(song);
-      } else {
-        throw new Error('that doesn\'t exist');
+      if (isDiscordAttachment(url.href)) {
+        return [[await this.directMedia(url.href)], ''];
       }
+
+      return YT_DLP_HOSTS.test(url.hostname)
+        ? this.webPage(url, playlistLimit)
+        : this.otherLink(url, playlistLimit);
     }
 
     return [newSongs, extraMsg];
@@ -154,36 +193,96 @@ export default class {
     }
   }
 
-  private async httpLiveStream(url: string): Promise<SongMetadata> {
+  /**
+   * A pasted link that isn't from a known site: an audio file, a live stream,
+   * or a page yt-dlp may know how to read.
+   */
+  private async otherLink(url: URL, playlistLimit: number): Promise<[SongMetadata[], string]> {
+    await assertPublicUrl(url);
+
+    try {
+      return [[await this.directMedia(url.href)], ''];
+    } catch (error: unknown) {
+      // A picture or a silent clip opens fine, but there's nothing to hear.
+      if (error instanceof NoAudioError) {
+        throw error;
+      }
+
+      debug(`Not a direct media link, trying yt-dlp: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    return this.webPage(url, playlistLimit);
+  }
+
+  private async directMedia(url: string): Promise<SongMetadata> {
+    // Attachment links expire, so queue the permanent address and sign it again for playback.
+    const isAttachment = isDiscordAttachment(url);
+    const {format, streams} = await this.probe(await signedAttachmentUrl(url));
+    if (streams && !streams.some(stream => stream.codec_type === 'audio')) {
+      throw new NoAudioError('that file has no audio');
+    }
+
+    const tags = new Map([...(streams ?? []), format]
+      .flatMap(part => Object.entries((part?.tags ?? {}) as Record<string, unknown>))
+      .map(([name, value]) => [name.toLowerCase(), String(value).trim()]));
+    const length = Number(format?.duration);
+    const shared = {url: isAttachment ? plainAttachmentUrl(url) : url, offset: 0, playlist: null, thumbnailUrl: null};
+
+    // Files know how long they are; a stream that never ends doesn't.
+    if (!Number.isFinite(length) || length <= 0) {
+      if (isAttachment) {
+        throw new Error('I couldn\'t read that file');
+      }
+
+      return {...shared, source: MediaSource.HLS, isLive: true, title: tags.get('icy-name') || url, artist: url, length: 0}; // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
+    }
+
+    return {
+      ...shared,
+      source: MediaSource.File,
+      isLive: false,
+      title: tags.get('title') || fileTitle(url), // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
+      artist: tags.get('artist') || (isAttachment ? 'Discord file' : new URL(url).hostname), // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
+      length,
+    };
+  }
+
+  private async probe(url: string): Promise<Partial<ffmpeg.FfprobeData>> {
     return new Promise((resolve, reject) => {
-      ffmpeg(url).ffprobe(['-v', 'error'], (err, _) => {
-        if (err) {
-          reject(err);
+      ffmpeg(url).ffprobe(['-v', 'error', '-rw_timeout', String(PROBE_TIMEOUT_MICROSECONDS)], (error: unknown, data) => {
+        if (error) {
+          reject(error);
           return;
         }
 
-        resolve({
-          url,
-          source: MediaSource.HLS,
-          isLive: true,
-          title: url,
-          artist: url,
-          length: 0,
-          offset: 0,
-          playlist: null,
-          thumbnailUrl: null,
-        });
+        resolve(data);
       });
     });
   }
 
-  private async soundCloudSource(url: string, playlistLimit: number): Promise<SongMetadata[]> {
-    const metadata = await getSoundCloudMetadata(url, playlistLimit);
-    const playlist = metadata.entries ? {title: metadata.title ?? 'SoundCloud playlist', source: url} : null;
-    const tracks = metadata.entries ?? [metadata];
+  private async webPage(url: URL, playlistLimit: number): Promise<[SongMetadata[], string]> {
+    let result: [SongMetadata[], number];
+    try {
+      result = await this.ytDlpSource(url.href, playlistLimit, MediaSource.Web);
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`Could not read a link from ${url.hostname}: ${detail.replace(/https?:\/\/\S+/g, '[URL]').slice(0, 300)}`);
+      throw new Error(webPageProblem(url, detail));
+    }
+
+    const [songs, missing] = result;
+    return [songs, missing > 0 && songs.length > 0 ? `${missing} song${missing === 1 ? '' : 's'} couldn't be loaded` : ''];
+  }
+
+  /** Songs from a SoundCloud, Bandcamp, Mixcloud, Vimeo... page, and how many of them couldn't be read. */
+  private async ytDlpSource(url: string, playlistLimit: number, source: MediaSource): Promise<[SongMetadata[], number]> {
+    const metadata = await getWebMetadata(url, playlistLimit);
+    const siteName = source === MediaSource.SoundCloud ? 'SoundCloud' : new URL(url).hostname.replace(/^www\./, '');
+    const playlist = metadata.entries ? {title: metadata.title ?? `${siteName} playlist`, source: url} : null;
+    const tracks = (metadata.entries ?? [metadata]).slice(0, playlistLimit);
 
     const limit = pLimit(4);
-    const songs = await Promise.all(tracks.slice(0, playlistLimit).map(async track => limit(async () => {
+    const songs = await Promise.all(tracks.map(async track => limit(async () => {
       if (!track) {
         return [];
       }
@@ -194,12 +293,12 @@ export default class {
         return [];
       }
 
-      // Flat SoundCloud playlist entries can contain only a URL, with no title or duration.
+      // Flat playlist entries can contain only a URL, with no title or duration.
       let details;
       try {
-        details = playlist ? await getSoundCloudMetadata(trackUrl, 1) : track;
+        details = playlist ? await getWebMetadata(trackUrl, 1) : track;
       } catch (error: unknown) {
-        if (error instanceof YtDlpMediaUnavailableError) {
+        if (error instanceof YtDlpMediaUnavailableError || source === MediaSource.Web) {
           return [];
         }
 
@@ -210,19 +309,23 @@ export default class {
         return [];
       }
 
+      const length = Math.max(0, details.duration ?? 0);
       return [{
         url: trackUrl,
-        source: MediaSource.SoundCloud,
-        isLive: false,
-        title: details.title,
-        artist: details.artist ?? details.uploader ?? 'SoundCloud',
-        length: Math.max(0, details.duration ?? 0),
+        source,
+        // Without a length there is nothing to seek in or cache, so treat it like a stream.
+        isLive: source === MediaSource.Web && (Boolean(details.is_live) || length === 0),
+        // Bandcamp titles repeat the artist ("C418 - Sweden"); the track name doesn't.
+        title: (source === MediaSource.Web ? details.track : undefined) ?? details.title,
+        artist: details.artist ?? details.uploader ?? siteName,
+        length,
         offset: 0,
         playlist,
         thumbnailUrl: details.thumbnail ?? null,
       }];
     })));
-    return songs.flat();
+    const found = songs.flat();
+    return [found, tracks.length - found.length];
   }
 
   private async spotifyToYouTube(tracks: SpotifyTrack[], shouldSplitChapters: boolean, playlist?: QueuedPlaylist | undefined): Promise<[SongMetadata[], number, number]> {

@@ -1,4 +1,4 @@
-import {Client, Collection, Interaction, ModalSubmitInteraction, StringSelectMenuInteraction, User} from 'discord.js';
+import {Client, Collection, Interaction, MessageContextMenuCommandInteraction, ModalSubmitInteraction, StringSelectMenuInteraction, User} from 'discord.js';
 import {inject, injectable} from 'inversify';
 import ora from 'ora';
 import {TYPES} from './types.js';
@@ -14,6 +14,7 @@ import {generateDependencyReport} from '@discordjs/voice';
 import {REST} from '@discordjs/rest';
 import {Routes} from 'discord-api-types/v10';
 import registerCommandsOnGuild from './utils/register-commands-on-guild.js';
+import {commandDefinitions} from './utils/command-definitions.js';
 import {BOT_INVITE_PERMISSIONS} from './utils/constants.js';
 import type SessionPlayer from './services/session-player.js';
 import {SESSION_BUTTON_PREFIX} from './utils/build-session-message.js';
@@ -45,6 +46,10 @@ const isModal = (interaction: Interaction): interaction is ModalSubmitInteractio
   typeof (interaction as {isModalSubmit?: unknown}).isModalSubmit === 'function' && interaction.isModalSubmit()
 );
 
+const isMessageMenu = (interaction: Interaction): interaction is MessageContextMenuCommandInteraction => (
+  typeof (interaction as {isMessageContextMenuCommand?: unknown}).isMessageContextMenuCommand === 'function' && interaction.isMessageContextMenuCommand()
+);
+
 const ENTRY_POINT_COMMAND_TYPE = 4;
 
 /** The app's global Entry Point (Activity Launch) commands, in a form a bulk update accepts. */
@@ -65,6 +70,7 @@ export default class {
   private readonly config: Config;
   private readonly shouldRegisterCommandsOnBot: boolean;
   private readonly commandsByName!: Collection<string, Command>;
+  private readonly commandsByMessageMenu: Collection<string, Command> = new Collection();
   private readonly commandsByButtonId!: Collection<string, Command>;
   private readonly commandsByComponentPrefix: Collection<string, Command> = new Collection();
 
@@ -93,6 +99,10 @@ export default class {
         this.commandsByName.set(command.slashCommand.name, command);
       }
 
+      if (command.messageMenu) {
+        this.commandsByMessageMenu.set(command.messageMenu.name, command);
+      }
+
       if (command.handledComponentPrefix) {
         this.commandsByComponentPrefix.set(command.handledComponentPrefix, command);
       }
@@ -111,9 +121,10 @@ export default class {
     this.client.on('interactionCreate', async interaction => {
       try {
         if (interaction.isCommand()) {
-          const command = this.commandsByName.get(interaction.commandName);
+          const messageMenu = isMessageMenu(interaction);
+          const command = (messageMenu ? this.commandsByMessageMenu : this.commandsByName).get(interaction.commandName);
 
-          if (!command || !interaction.isChatInputCommand()) {
+          if (!command || !(messageMenu || interaction.isChatInputCommand())) {
             return;
           }
 
@@ -122,13 +133,15 @@ export default class {
             return;
           }
 
-          const requiresVC = command.requiresVC instanceof Function ? command.requiresVC(interaction) : command.requiresVC;
+          const requiresVC = command.requiresVC instanceof Function ? !messageMenu && command.requiresVC(interaction) : command.requiresVC;
           if (requiresVC && interaction.member && !isUserInVoice(interaction.guild, interaction.member.user as User)) {
             await interaction.reply({content: errorMsg('gotta be in a voice channel'), ephemeral: true});
             return;
           }
 
-          if (command.execute) {
+          if (messageMenu) {
+            await command.executeMessageMenu?.(interaction);
+          } else if (command.execute) {
             await command.execute(interaction);
           }
         } else if ((interaction.isButton() || isSelectMenu(interaction)) && this.commandsByComponentPrefix.has(interaction.customId.split(':')[0])) {
@@ -232,7 +245,7 @@ export default class {
           spinner.text = '📡 updating commands on bot...';
           await rest.put(
             Routes.applicationCommands(applicationId),
-            {body: [...this.commandsByName.map(command => command.slashCommand.toJSON()), ...entryPoints]},
+            {body: [...commandDefinitions([...this.commandsByName.values()]).map(definition => definition.toJSON()), ...entryPoints]},
           );
         } else {
           spinner.text = '📡 updating commands in all guilds...';
@@ -243,7 +256,7 @@ export default class {
                 rest,
                 guildId: guild.id,
                 applicationId,
-                commands: this.commandsByName.map(c => c.slashCommand),
+                commands: commandDefinitions([...this.commandsByName.values()]),
               });
             }),
             // Remove commands registered on bot (if they exist), keeping the Activity's Launch command

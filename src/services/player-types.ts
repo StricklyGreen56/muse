@@ -4,6 +4,8 @@ export enum MediaSource {
   Youtube,
   HLS,
   SoundCloud,
+  Web, // A page yt-dlp can read: Bandcamp, Mixcloud, Vimeo and others
+  File, // An audio/video file FFmpeg opens directly, including Discord attachments
 }
 
 export interface QueuedPlaylist {

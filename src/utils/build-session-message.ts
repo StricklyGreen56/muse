@@ -4,6 +4,7 @@ import {MediaSource, STATUS} from '../services/player-types.js';
 import type {ListeningSessionEntry, ListeningSessionRecord} from '../services/listening-session.js';
 import {buildQueueEmbed} from './build-embed.js';
 import {truncate} from './string.js';
+import {isDiscordAttachment} from './discord-attachments.js';
 
 export const SESSION_BUTTON_PREFIX = 'muse-session:';
 const MAX_DESCRIPTION_LENGTH = 4096;
@@ -46,7 +47,7 @@ const trackLink = (track: Track, titleLimit = 120): string => {
     }
   }
 
-  if (url.length > 300) {
+  if (url.length > 300 || isDiscordAttachment(url)) {
     return title;
   }
 

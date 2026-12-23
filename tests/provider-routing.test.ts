@@ -4,7 +4,8 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 const dependencyMocks = vi.hoisted(() => ({
   ffprobe: vi.fn(),
   shuffle: vi.fn((tracks: unknown[]) => tracks),
-  getSoundCloudMetadata: vi.fn(),
+  getWebMetadata: vi.fn(),
+  assertPublicUrl: vi.fn(),
 }));
 
 vi.mock('fluent-ffmpeg', () => ({
@@ -18,13 +19,15 @@ vi.mock('array-shuffle', () => ({
 }));
 
 vi.mock('../src/services/player.js', () => ({
-  MediaSource: {Youtube: 0, HLS: 1, SoundCloud: 2},
+  MediaSource: {Youtube: 0, HLS: 1, SoundCloud: 2, Web: 3, File: 4},
 }));
 
 vi.mock('../src/utils/yt-dlp.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/utils/yt-dlp.js')>(),
-  getSoundCloudMetadata: dependencyMocks.getSoundCloudMetadata,
+  getWebMetadata: dependencyMocks.getWebMetadata,
 }));
+
+vi.mock('../src/utils/public-url.js', () => ({assertPublicUrl: dependencyMocks.assertPublicUrl}));
 
 import GetSongs from '../src/services/get-songs.js';
 import SpotifyAPI from '../src/services/spotify-api.js';
@@ -77,7 +80,7 @@ describe('GetSongs provider routing', () => {
     'https://snd.sc/share-id',
   ])('extracts SoundCloud metadata for %s without probing its HTML as audio', async url => {
     const {getSongs, youtubeAPI} = makeGetSongsHarness();
-    dependencyMocks.getSoundCloudMetadata.mockResolvedValue({
+    dependencyMocks.getWebMetadata.mockResolvedValue({
       title: 'SoundCloud track', uploader: 'Uploader', duration: 181.7,
       webpage_url: 'https://soundcloud.com/artist/track',
       url: 'https://media.example/expired-signed-audio', thumbnail: 'https://images.example/art.jpg',
@@ -88,7 +91,7 @@ describe('GetSongs provider routing', () => {
       url, source: 2, isLive: false,
       playlist: null, thumbnailUrl: 'https://images.example/art.jpg',
     }], '']);
-    expect(dependencyMocks.getSoundCloudMetadata).toHaveBeenCalledWith(url, 20);
+    expect(dependencyMocks.getWebMetadata).toHaveBeenCalledWith(url, 20);
     expect(dependencyMocks.ffprobe).not.toHaveBeenCalled();
     expect(youtubeAPI.search).not.toHaveBeenCalled();
   });
@@ -96,7 +99,7 @@ describe('GetSongs provider routing', () => {
   it('caps SoundCloud playlists in source order and retains page URLs', async () => {
     const {getSongs} = makeGetSongsHarness();
     const url = 'https://soundcloud.com/artist/sets/album';
-    dependencyMocks.getSoundCloudMetadata
+    dependencyMocks.getWebMetadata
       .mockResolvedValueOnce({title: 'Album', entries: [
         {url: 'https://soundcloud.com/artist/first'},
         {url: 'https://soundcloud.com/artist/second'},
@@ -107,14 +110,14 @@ describe('GetSongs provider routing', () => {
       title: 'First', url: 'https://soundcloud.com/artist/first',
       source: 2, length: 100, playlist: {title: 'Album', source: url},
     })]);
-    expect(dependencyMocks.getSoundCloudMetadata).toHaveBeenCalledWith(url, 1);
-    expect(dependencyMocks.getSoundCloudMetadata).toHaveBeenCalledWith('https://soundcloud.com/artist/first', 1);
-    expect(dependencyMocks.getSoundCloudMetadata).toHaveBeenCalledTimes(2);
+    expect(dependencyMocks.getWebMetadata).toHaveBeenCalledWith(url, 1);
+    expect(dependencyMocks.getWebMetadata).toHaveBeenCalledWith('https://soundcloud.com/artist/first', 1);
+    expect(dependencyMocks.getWebMetadata).toHaveBeenCalledTimes(2);
   });
 
   it('propagates SoundCloud failures without falling back to ffprobe or a YouTube search', async () => {
     const {getSongs, youtubeAPI} = makeGetSongsHarness();
-    dependencyMocks.getSoundCloudMetadata.mockRejectedValue(new Error('SoundCloud unavailable'));
+    dependencyMocks.getWebMetadata.mockRejectedValue(new Error('SoundCloud unavailable'));
     await expect(getSongs.getSongs('https://soundcloud.com/artist/removed', 20, false))
       .rejects.toThrow('SoundCloud unavailable');
     expect(dependencyMocks.ffprobe).not.toHaveBeenCalled();
@@ -126,7 +129,7 @@ describe('GetSongs provider routing', () => {
     'ERROR: [soundcloud] artist/removed: Unable to download JSON metadata: HTTP Error 404: Not Found',
   ])('retains playable SoundCloud playlist entries when another is unavailable: %s', async detail => {
     const {getSongs} = makeGetSongsHarness();
-    dependencyMocks.getSoundCloudMetadata
+    dependencyMocks.getWebMetadata
       .mockResolvedValueOnce({title: 'Album', entries: [
         {url: 'https://soundcloud.com/artist/first'},
         {url: 'https://soundcloud.com/artist/protected'},
@@ -203,7 +206,7 @@ describe('GetSongs provider routing', () => {
       isLive: true,
     })]);
     expect(extraMessage).toBe('');
-    expect(dependencyMocks.ffprobe).toHaveBeenCalledWith(url, ['-v', 'error'], expect.any(Function));
+    expect(dependencyMocks.ffprobe).toHaveBeenCalledWith(url, expect.arrayContaining(['-v', 'error']), expect.any(Function));
     expect(youtubeAPI.search).not.toHaveBeenCalled();
   });
 
@@ -232,14 +235,105 @@ describe('GetSongs provider routing', () => {
   it.each([
     'http://radio.example/live.m3u8',
     'https://radio.example/live.m3u8',
-  ])('propagates an ffprobe rejection for %s without searching the literal URL', async url => {
+  ])('reports an unplayable link for %s without searching the literal URL', async url => {
     const {getSongs, youtubeAPI} = makeGetSongsHarness();
-    const error = new Error('ffprobe failed');
-    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(error));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(new Error('ffprobe failed')));
+    dependencyMocks.getWebMetadata.mockRejectedValue(new Error('Unsupported URL'));
     youtubeAPI.search.mockResolvedValue([makeSong('Wrong fallback')]);
 
-    await expect(getSongs.getSongs(url, 20, false)).rejects.toBe(error);
+    await expect(getSongs.getSongs(url, 20, false)).rejects.toThrow('couldn\'t find anything to play at that radio.example link');
     expect(youtubeAPI.search).not.toHaveBeenCalled();
+  });
+});
+
+describe('GetSongs web pages, files and attachments', () => {
+  it.each([
+    'https://c418.bandcamp.com/track/sweden',
+    'https://www.mixcloud.com/NTSRadio/show/',
+    'https://vimeo.com/22439234',
+  ])('reads %s with yt-dlp without probing the page', async url => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.getWebMetadata.mockResolvedValue({title: 'C418 - Sweden', track: 'Sweden', artist: 'C418', duration: 215.5, thumbnail: 'https://f4.bcbits.com/a.jpg'});
+
+    await expect(getSongs.getSongs(url, 20, false)).resolves.toEqual([[{
+      title: 'Sweden', artist: 'C418', url, length: 215.5, offset: 0, source: 3, isLive: false, playlist: null, thumbnailUrl: 'https://f4.bcbits.com/a.jpg',
+    }], '']);
+    expect(dependencyMocks.ffprobe).not.toHaveBeenCalled();
+  });
+
+  it('queues the playable songs of an album and says how many were missing', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.getWebMetadata
+      .mockResolvedValueOnce({title: 'Album', entries: [{url: 'https://a.bandcamp.com/track/1'}, {url: 'https://a.bandcamp.com/track/2'}]})
+      .mockResolvedValueOnce({title: 'One', duration: 10})
+      .mockRejectedValueOnce(new Error('not streamable'));
+
+    const [songs, message] = await getSongs.getSongs('https://a.bandcamp.com/album/x', 20, false);
+    expect(songs).toEqual([expect.objectContaining({title: 'One', artist: 'a.bandcamp.com', playlist: {title: 'Album', source: 'https://a.bandcamp.com/album/x'}})]);
+    expect(message).toBe('1 song couldn\'t be loaded');
+  });
+
+  it('treats a page without a length as a stream', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.getWebMetadata.mockResolvedValue({title: 'On air', is_live: true});
+    const [[song]] = await getSongs.getSongs('https://www.mixcloud.com/live/x/', 20, false);
+    expect(song).toMatchObject({isLive: true, length: 0, source: 3});
+  });
+
+  it.each([
+    ['The web client only works when logged-in. Use --cookies', 'logged in'],
+    ['This format is DRM protected', 'copy-protects'],
+    ['HTTP Error 404: Not Found', 'doesn\'t exist'],
+  ])('explains a yt-dlp failure in plain words: %s', async (detail, expected) => {
+    const {getSongs} = makeGetSongsHarness();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    dependencyMocks.getWebMetadata.mockRejectedValue(new Error(detail));
+    await expect(getSongs.getSongs('https://vimeo.com/1', 20, false)).rejects.toThrow(expected);
+  });
+
+  it('queues a direct file with its tags and length, so it can be seeked', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(null, {
+      streams: [{codec_type: 'audio'}], format: {duration: 372.7, tags: {TITLE: 'Song 1', artist: 'SoundHelix'}},
+    }));
+    const url = 'https://files.example/My_Song.mp3';
+    const [[song]] = await getSongs.getSongs(url, 20, false);
+    expect(song).toMatchObject({title: 'Song 1', artist: 'SoundHelix', url, length: 372.7, source: 4, isLive: false});
+    expect(dependencyMocks.getWebMetadata).not.toHaveBeenCalled();
+  });
+
+  it('names an untagged file after its file name', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(null, {streams: [{codec_type: 'audio'}], format: {duration: 5}}));
+    const [[song]] = await getSongs.getSongs('https://files.example/a/My_Song%20(demo).mp3?x=1', 20, false);
+    expect(song).toMatchObject({title: 'My Song (demo)', artist: 'files.example'});
+  });
+
+  it('does not queue an image as a song', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(null, {streams: [{codec_type: 'video'}], format: {}}));
+    await expect(getSongs.getSongs('https://files.example/a.png', 20, false)).rejects.toThrow('no audio');
+    expect(dependencyMocks.getWebMetadata).not.toHaveBeenCalled();
+  });
+
+  it('refuses links into the private network before opening them', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.assertPublicUrl.mockRejectedValueOnce(new Error('private network'));
+    await expect(getSongs.getSongs('http://192.168.1.1/a.mp3', 20, false)).rejects.toThrow('private network');
+    expect(dependencyMocks.ffprobe).not.toHaveBeenCalled();
+    expect(dependencyMocks.getWebMetadata).not.toHaveBeenCalled();
+  });
+
+  it('probes a Discord file through its signed link but queues the permanent one', async () => {
+    const {getSongs} = makeGetSongsHarness();
+    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(null, {streams: [{codec_type: 'audio'}], format: {duration: 60}}));
+    const plain = 'https://cdn.discordapp.com/attachments/1/2/demo.mp3';
+    const signed = `${plain}?ex=${Math.floor((Date.now() / 1000) + 86_400).toString(16)}&is=1&hm=abc`;
+    const [[song]] = await getSongs.getSongs(signed, 20, false);
+    expect(dependencyMocks.ffprobe.mock.calls[0][0]).toBe(signed);
+    expect(song).toMatchObject({url: plain, title: 'demo', artist: 'Discord file', source: 4});
   });
 });
 

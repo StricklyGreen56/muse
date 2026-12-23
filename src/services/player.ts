@@ -37,7 +37,8 @@ import {destroyVoiceConnection, recoverVoiceConnection} from './voice-connection
 import debug from '../utils/debug.js';
 import {getGuildSettings} from '../utils/get-guild-settings.js';
 import {buildPlayingMessageEmbed} from '../utils/build-embed.js';
-import {getSoundCloudMediaSource, getYouTubeMediaSource, YtDlpMediaUnavailableError, type YtDlpMediaSource} from '../utils/yt-dlp.js';
+import {getWebMediaSource, getYouTubeMediaSource, YtDlpMediaUnavailableError, type YtDlpMediaSource} from '../utils/yt-dlp.js';
+import {signedAttachmentUrl} from '../utils/discord-attachments.js';
 import {Setting} from '@prisma/client';
 import {DEFAULT_PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS} from '../utils/constants.js';
 
@@ -1049,7 +1050,7 @@ export default class {
 
       // Don't cache livestreams or long videos
       const MAX_CACHE_LENGTH_SECONDS = 30 * 60; // 30 minutes
-      shouldCacheVideo = !mediaSource.isLive && song.length < MAX_CACHE_LENGTH_SECONDS && !options.seek;
+      shouldCacheVideo = !mediaSource.isLive && !song.isLive && song.length < MAX_CACHE_LENGTH_SECONDS && !options.seek;
 
       debug(shouldCacheVideo ? 'Caching video' : 'Not caching video');
 
@@ -1208,9 +1209,15 @@ export default class {
   }
 
   private async fetchMediaSource(song: QueuedSong): Promise<YtDlpMediaSource> {
-    return song.source === MediaSource.SoundCloud
-      ? getSoundCloudMediaSource(song.url)
-      : getYouTubeMediaSource(song.url);
+    switch (song.source) {
+      case MediaSource.SoundCloud:
+      case MediaSource.Web:
+        return getWebMediaSource(song.url);
+      case MediaSource.File:
+        return {url: await signedAttachmentUrl(song.url), headers: {}, isLive: false};
+      default:
+        return getYouTubeMediaSource(song.url);
+    }
   }
 
   // Resolving early lets any yt-dlp available_at wait elapse while the current song plays.

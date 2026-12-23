@@ -445,6 +445,24 @@ describe('guild onboarding', () => {
 });
 
 describe('interaction boundaries', () => {
+  it('routes a right-click message command to its own handler, not the slash command', async () => {
+    const executeMessageMenu = vi.fn().mockResolvedValue(undefined);
+    const command = makeCommand('playfile', {
+      messageMenu: {name: 'Play this', toJSON: () => ({name: 'Play this', type: 3})},
+      executeMessageMenu,
+    } as never);
+    const {handlers} = await registerBot(true, [command]);
+    const interaction = makeInteraction('Play this', {
+      isChatInputCommand: () => false,
+      isMessageContextMenuCommand: () => true,
+    } as never);
+
+    await invoke(handlers, 'interactionCreate', interaction);
+
+    expect(executeMessageMenu).toHaveBeenCalledExactlyOnceWith(interaction);
+    expect(command.execute).not.toHaveBeenCalled();
+  });
+
   it('labels autocomplete failures separately and sends an empty response', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const command = makeCommand('play', {

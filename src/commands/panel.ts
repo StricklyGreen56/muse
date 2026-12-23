@@ -34,7 +34,8 @@ export const buildControlPanel = () => {
     .setColor(0x1DB954)
     .setTitle(PANEL_TITLE)
     .setDescription([
-      '**➕ Play a song** — type a song name or paste a YouTube / Spotify / SoundCloud link',
+      '**➕ Play a song** — type a song name or paste a link (YouTube, Spotify, SoundCloud, Bandcamp, Mixcloud, Vimeo, or straight to a file)',
+      '**📎 Play a file** — right-click (or hold) any message with a song file or link → **Apps** → **Play this**',
       '**📋 Queue** — what\'s playing and what\'s up next',
       '**🗑️ Remove songs** — take songs out of the queue',
       '**📜 History** — everything we\'ve played; pick songs to queue them again',
@@ -134,7 +135,7 @@ export default class implements Command {
             custom_id: QUERY_INPUT_ID,
             label: 'Song name or link',
             style: TextInputStyle.Short,
-            placeholder: 'e.g. never gonna give you up, or a Spotify/YouTube link',
+            placeholder: 'e.g. never gonna give you up, or a Spotify/YouTube/Bandcamp link',
             min_length: 1,
             max_length: 400,
             required: true,

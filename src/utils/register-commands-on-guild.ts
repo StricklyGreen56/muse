@@ -6,7 +6,7 @@ interface RegisterCommandsOnGuildOptions {
   rest: REST;
   applicationId: string;
   guildId: string;
-  commands: Array<Command['slashCommand']>;
+  commands: Array<Pick<Command['slashCommand'], 'toJSON'>>;
 }
 
 const registerCommandsOnGuild = async ({rest, applicationId, guildId, commands}: RegisterCommandsOnGuildOptions) => {

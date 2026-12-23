@@ -90,7 +90,10 @@ describe('/help integration', () => {
     expect(container.getAll<Command>(TYPES.Command)).toContain(help[0]);
     expect(mocks.login).toHaveBeenCalledOnce();
     expect(mocks.put).toHaveBeenCalledWith('/applications/application-id/commands', {
-      body: commands.map(command => command.slashCommand.toJSON()),
+      body: [
+        ...commands.map(command => command.slashCommand.toJSON()),
+        expect.objectContaining({name: 'Play this', type: 3}),
+      ],
     });
   });
 

@@ -29,8 +29,8 @@ export default class implements Command {
     this.addQueryToQueue = addQueryToQueue;
 
     const queryDescription = thirdParty === undefined
-      ? 'YouTube URL or search query'
-      : 'YouTube URL, Spotify URL, or search query';
+      ? 'song name, or a link (YouTube, SoundCloud, Bandcamp, Mixcloud, Vimeo, audio file)'
+      : 'song name, or a link (YouTube, Spotify, SoundCloud, Bandcamp, Mixcloud, Vimeo, audio file)';
 
     this.slashCommand = new SlashCommandBuilder()
       .setName('play')

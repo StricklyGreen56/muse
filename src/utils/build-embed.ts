@@ -5,6 +5,7 @@ import {MediaSource, STATUS, type QueuedSong} from '../services/player-types.js'
 import getProgressBar from './get-progress-bar.js';
 import {prettyTime} from './time.js';
 import {truncate} from './string.js';
+import {isDiscordAttachment} from './discord-attachments.js';
 
 const getMaxSongTitleLength = (title: string) => {
   // eslint-disable-next-line no-control-regex
@@ -16,9 +17,10 @@ const getSongTitle = ({title, url, offset, source}: QueuedSong, shouldTruncate =
   const cleanSongTitle = source === MediaSource.HLS ? title : title.replace(/\[.*\]/, '').trim();
   const songTitle = truncate(cleanSongTitle, shouldTruncate ? getMaxSongTitleLength(cleanSongTitle) : 256);
 
-  if (source === MediaSource.SoundCloud || source === MediaSource.HLS) {
+  if (source !== MediaSource.Youtube) {
     // Keep long share parameters in the playable URL without overflowing Discord embeds.
-    return url.length > 1024 ? songTitle : `[${songTitle}](${url})`;
+    // An attachment's permanent address can't be opened in a browser, so don't link it.
+    return url.length > 1024 || isDiscordAttachment(url) ? songTitle : `[${songTitle}](${url})`;
   }
 
   const youtubeId = url.length === 11 ? url : getYouTubeID(url) ?? '';

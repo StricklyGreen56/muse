@@ -23,15 +23,18 @@ interface YtDlpResponse extends YtDlpMediaDownload {
   readonly requested_downloads?: readonly YtDlpMediaDownload[];
 }
 
-export interface SoundCloudMetadata {
+export interface WebMetadata {
   readonly title?: string;
   readonly uploader?: string;
   readonly artist?: string;
+  readonly track?: string;
+  readonly is_live?: boolean;
+  readonly extractor_key?: string;
   readonly duration?: number;
   readonly webpage_url?: string;
   readonly url?: string;
   readonly thumbnail?: string;
-  readonly entries?: ReadonlyArray<SoundCloudMetadata | null>;
+  readonly entries?: ReadonlyArray<WebMetadata | null>;
 }
 
 export interface YtDlpMediaSource {
@@ -76,7 +79,7 @@ const getMediaUnavailableReason = (detail: string): YtDlpMediaUnavailableReason 
     /members-only content/i,
     /this track is not available/i,
     /DRM protected/i,
-    /\[soundcloud\][\s\S]*HTTP Error (404|410)\b/i,
+    /\[(?!youtube)[\w:]+\][\s\S]*HTTP Error (404|410)\b/i,
   ].some(pattern => pattern.test(detail))
     ? 'unavailable'
     : null;
@@ -311,7 +314,7 @@ export const updateYtDlp = async (): Promise<YtDlpUpdateResult> => {
   };
 };
 
-const extractMedia = async (url: string, playlistLimit?: number, useYouTubeCookies = true): Promise<YtDlpResponse & SoundCloudMetadata> => {
+const extractMedia = async (url: string, playlistLimit?: number, useYouTubeCookies = true): Promise<YtDlpResponse & WebMetadata> => {
   try {
     return await withTemporaryCookies(async cookiesPath => {
       const args = [
@@ -356,7 +359,7 @@ const extractMedia = async (url: string, playlistLimit?: number, useYouTubeCooki
         }));
       }
 
-      return JSON.parse(stdout) as YtDlpResponse & SoundCloudMetadata;
+      return JSON.parse(stdout) as YtDlpResponse & WebMetadata;
     }, useYouTubeCookies);
   } catch (error: unknown) {
     if (isExecaError(error)) {
@@ -398,10 +401,20 @@ export const getYouTubeMediaSource = async (videoIdOrUrl: string): Promise<YtDlp
   toMediaSource(await extractMedia(toYouTubeWatchUrl(videoIdOrUrl)))
 );
 
-export const getSoundCloudMetadata = async (url: string, playlistLimit: number): Promise<SoundCloudMetadata> => (
-  extractMedia(url, Math.max(1, Math.floor(playlistLimit)), false)
+/**
+ * Vimeo's own pages require a login, but its embed player doesn't (for videos that allow embedding).
+ * Unlisted videos carry a second path part that the player takes as `h`.
+ */
+const toExtractionUrl = (url: string) => {
+  const vimeo = /^https?:\/\/(?:www\.)?vimeo\.com\/(?:channels\/[\w-]+\/|groups\/[\w-]+\/videos\/)?(\d+)(?:\/([\da-f]+))?\/?(?:[?#]|$)/i.exec(url);
+  return vimeo ? `https://player.vimeo.com/video/${vimeo[1]}${vimeo[2] ? `?h=${vimeo[2]}` : ''}` : url;
+};
+
+/** Details for any page yt-dlp supports besides YouTube. Never sends the YouTube cookies. */
+export const getWebMetadata = async (url: string, playlistLimit: number): Promise<WebMetadata> => (
+  extractMedia(toExtractionUrl(url), Math.max(1, Math.floor(playlistLimit)), false)
 );
 
-export const getSoundCloudMediaSource = async (url: string): Promise<YtDlpMediaSource> => (
-  toMediaSource(await extractMedia(url, undefined, false))
+export const getWebMediaSource = async (url: string): Promise<YtDlpMediaSource> => (
+  toMediaSource(await extractMedia(toExtractionUrl(url), undefined, false))
 );
