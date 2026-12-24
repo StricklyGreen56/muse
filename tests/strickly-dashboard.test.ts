@@ -296,6 +296,17 @@ describe('dashboard server', () => {
     pl.playlist.createdBy = 'u2';
   });
 
+  it('serves the status page to members, and a bare health check to anyone', async () => {
+    Object.assign(client, {isReady: () => true, ws: {ping: 41.6}});
+    Object.assign(members.get('u1')!, {permissions: {has: () => false}});
+    const status = await call('/api/status?guild=g1', {session});
+    expect(status.json).toMatchObject({connected: true, ping: 42, helpers: [], problems: []});
+    expect((await call('/api/status?guild=g1')).status).toBe(401);
+    expect((await call('/healthz')).json).toEqual({ok: true});
+    Object.assign(client, {isReady: () => false});
+    expect((await call('/healthz')).status).toBe(503);
+  });
+
   it('serves Spotify artist pages and search, and saves whole albums to playlists', async () => {
     const search = await call('/api/spotify/search?guild=g1&q=static', {session});
     expect(search.json.artists[0].image).toBe('/img?u=' + encodeURIComponent('https://i.scdn.co/image/a'));

@@ -19,6 +19,8 @@ import registerCommandsOnGuild from './utils/register-commands-on-guild.js';
 import {commandDefinitions} from './utils/command-definitions.js';
 import {BOT_INVITE_PERMISSIONS} from './utils/constants.js';
 import PlayerManager, {asListener} from './managers/player.js';
+import QueueStore from './services/queue-store.js';
+import {repairYtDlpOnFailures, watchConnection} from './services/health.js';
 import {extraTokens, startExtraBots} from './services/extra-bots.js';
 import type SessionPlayer from './services/session-player.js';
 import {SESSION_BUTTON_PREFIX} from './utils/build-session-message.js';
@@ -284,9 +286,9 @@ export default class {
       spinner.succeed(`Ready! Invite the bot with https://discordapp.com/oauth2/authorize?client_id=${this.client.user?.id ?? ''}&scope=bot%20applications.commands&permissions=${BOT_INVITE_PERMISSIONS}`);
 
       try {
-        await rejoinStayChannels(this.client, container.get<PlayerManager>(TYPES.Managers.Player));
+        await this.resumeMusic();
       } catch (error: unknown) {
-        console.warn(`24/7 rejoin failed: ${sanitizeErrorForLog(error)}`);
+        console.warn(`Resuming the music failed: ${sanitizeErrorForLog(error)}`);
       }
     });
 
@@ -298,8 +300,26 @@ export default class {
     // Discord reuses login presence when a reconnect requires a new Identify.
     this.client.options.presence = presence;
     await this.client.login();
+    watchConnection(this.client);
+    if (this.config.YT_DLP_AUTO_UPDATE) {
+      repairYtDlpOnFailures();
+    }
+
     if (extraTokens().length > 0) {
       await startExtraBots(container.get<PlayerManager>(TYPES.Managers.Player));
     }
+  }
+
+  /** Continues what was playing before the restart, then goes back to 24/7 channels. */
+  private async resumeMusic(): Promise<void> {
+    const players = container.get<PlayerManager>(TYPES.Managers.Player);
+    const queues = new QueueStore(this.config.DATA_DIR, players);
+    const resumed = await queues.restore(this.client, container.get<SessionPlayer>(TYPES.Services.SessionPlayer));
+    if (resumed > 0) {
+      console.log(`Resumed the music in ${resumed} voice channel(s).`);
+    }
+
+    queues.start();
+    await rejoinStayChannels(this.client, players);
   }
 }

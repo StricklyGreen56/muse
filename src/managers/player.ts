@@ -95,6 +95,20 @@ export default class {
     return (this.guildPlayers.get(guildId) ?? []).filter(Boolean);
   }
 
+  /** 0 for the main bot, 1 and up for the extra ones. */
+  slotOf(player: Player): number {
+    return this.guildPlayers.get(player.guildId)?.indexOf(player) ?? 0;
+  }
+
+  bySlot(guildId: string, index: number): Player {
+    return this.slot(guildId, index);
+  }
+
+  /** Whether that bot is logged in and allowed into the channel. */
+  canUse(guildId: string, index: number, channelId: string): boolean {
+    return index === 0 || Boolean(this.voiceAccounts[index - 1]?.canJoin(guildId, channelId));
+  }
+
   everyPlayer(): Player[] {
     return [...this.guildPlayers.keys()].flatMap(guildId => this.all(guildId));
   }

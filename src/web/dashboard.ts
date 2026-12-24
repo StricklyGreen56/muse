@@ -3,7 +3,7 @@ import {randomBytes} from 'node:crypto';
 import {readFile, writeFile, rename, mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {Client, Guild, GuildMember, VoiceChannel} from 'discord.js';
+import {Client, Guild, GuildMember, PermissionFlagsBits, VoiceChannel} from 'discord.js';
 import PlayerManager, {asListener} from '../managers/player.js';
 import AddQueryToQueue from '../services/add-query-to-queue.js';
 import {MediaSource, STATUS} from '../services/player-types.js';
@@ -18,6 +18,9 @@ import {resolvePositions} from '../commands/remove.js';
 import {memberName, warmNames} from '../utils/member-names.js';
 import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, renamePlaylist, requirePlaylist, songFromQueue} from '../utils/playlists.js';
 import shuffle from 'array-shuffle';
+import {extraBots, inviteLink} from '../services/extra-bots.js';
+import {ytDlpVersion} from '../services/health.js';
+import {recentProblems} from '../services/problems.js';
 import {findStations, isRadioQuery, RADIO_GENRES, stationLogos} from '../services/radio-browser.js';
 import {describeEffects} from '../utils/audio-effects.js';
 import {assertPublicUrl} from '../utils/public-url.js';
@@ -136,6 +139,13 @@ export default class Dashboard {
     try {
       if (request.method === 'GET' && STATIC_FILES[url.pathname]) {
         await this.serveStatic(response, STATIC_FILES[url.pathname]);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/healthz') {
+        // For uptime monitors: says only whether the bot is connected.
+        const ok = this.client.isReady();
+        this.json(response, ok ? 200 : 503, {ok});
         return;
       }
 
@@ -397,6 +407,10 @@ export default class Dashboard {
       };
     }
 
+    if (route === 'GET /api/status') {
+      return {body: await this.status(guild, member)};
+    }
+
     if (route === 'GET /api/radio') {
       const genre = url.searchParams.get('genre') ?? '';
       const stations = await findStations({name: (url.searchParams.get('q') ?? '').slice(0, 100), genre: RADIO_GENRES.includes(genre) ? genre : '', limit: 60});
@@ -453,6 +467,27 @@ export default class Dashboard {
       lastPlayed: song.lastPlayed.toISOString(),
       by: memberName(guild, song.lastRequestedBy),
       art: historyArt(song),
+    };
+  }
+
+  private async status(guild: Guild, member: GuildMember) {
+    const canInvite = member.permissions.has(PermissionFlagsBits.ManageGuild);
+    return {
+      connected: this.client.isReady(),
+      ping: Math.max(0, Math.round(this.client.ws.ping)),
+      startedAt: new Date(Date.now() - (process.uptime() * 1000)).toISOString(),
+      memoryMb: Math.round(process.memoryUsage().rss / 1_048_576),
+      ytDlp: {version: await ytDlpVersion(), autoUpdate: process.env.YT_DLP_AUTO_UPDATE === 'true'},
+      rooms: this.playerManager.all(guild.id).filter(player => player.channelId).map(player => ({
+        channel: guild.channels.cache.get(player.channelId!)?.name ?? 'unknown channel',
+        song: player.getCurrent()?.title ?? null,
+      })),
+      helpers: extraBots.map(({number, client, error}) => ({
+        name: client.user?.username ?? `Bot ${number}`,
+        state: error ? 'could not log in' : client.isReady() ? client.guilds.cache.has(guild.id) ? 'ready' : 'not in this server' : 'connecting',
+        invite: canInvite && client.isReady() && !client.guilds.cache.has(guild.id) ? inviteLink(client) : null,
+      })),
+      problems: recentProblems(guild.id).slice(0, 15).map(({title, reason, at}) => ({title, reason: reason.slice(0, 200), at: at.toISOString()})),
     };
   }
 

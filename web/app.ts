@@ -32,6 +32,13 @@ interface Artist {name: string; plays: number; songs: number; art: string | null
 interface Session {id: string; startedAt: string; endedAt: string | null; songs: number; people: string[]; preview: string[]}
 interface SearchHit {query: string; title: string; artist: string; duration: string; art: string | null}
 interface Lyrics {key: string | null; found: boolean; synced: Array<{time: number; text: string}> | null; plain: string | null; instrumental: boolean}
+interface Status {
+  connected: boolean; ping: number; startedAt: string; memoryMb: number;
+  ytDlp: {version: string | null; autoUpdate: boolean};
+  rooms: Array<{channel: string; song: string | null}>;
+  helpers: Array<{name: string; state: string; invite: string | null}>;
+  problems: Array<{title: string; reason: string; at: string}>;
+}
 interface Station {query: string; name: string; country: string; tags: string[]; bitrate: number; art: string | null}
 interface Wrapped {
   year: number; mine: boolean; plays: number; uniqueSongs: number; sessions: number; minutes: number; skipRate: number;
@@ -55,7 +62,7 @@ interface Row {
 }
 
 type View =
-  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'}
+  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'} | {name: 'status'}
   | {name: 'playlist'; id: string} | {name: 'artist'; id: string; sid?: string} | {name: 'session'; id: string} | {name: 'album'; id: string};
 
 // ---------- state ----------
@@ -677,6 +684,8 @@ async function openView(next: View, {keepScroll = false} = {}) {
       detail = await api<HistorySong[]>(g(`/api/session?id=${encodeURIComponent(next.id)}`));
     } else if (next.name === 'history') {
       detail = await api<HistorySong[]>(g('/api/history?limit=200'));
+    } else if (next.name === 'status') {
+      detail = await api<Status>(g('/api/status'));
     } else if (next.name === 'year') {
       detail = await api<Wrapped>(g(`/api/wrapped${wrappedMine ? '?me=1' : ''}`));
     } else {
@@ -725,6 +734,7 @@ function renderMain(): Node[] {
     case 'history': return historyView();
     case 'year': return yearView();
     case 'radio': return radioView();
+    case 'status': return statusView();
     default: return homeView();
   }
 }
@@ -821,6 +831,33 @@ function searchView(): Node[] {
     !isLink && searchSpotify.albums.length ? albumCards(searchSpotify.albums, a => [a.year, a.artist].filter(Boolean).join(' · ')) : null,
     searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist || 'Unknown artist', art: hit.art, ctx: 'search' as const, length: clockSeconds(hit.duration)})), {colTitle: ''})) : null,
     !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a link to add or import it: YouTube, Spotify, SoundCloud, Bandcamp, Mixcloud, Vimeo, an audio file, or a file posted in Discord.') : null)];
+}
+
+function statusView(): Node[] {
+  const s = detail as Status | null;
+  if (!s) {
+    return [el('p', {class: 'empty section'}, 'Couldn\'t load the status.')];
+  }
+
+  const stat = (label: string, value: string) => el('div', {class: 'stat'}, el('span', {}, label), el('b', {}, value));
+  const hours = (Date.now() - new Date(s.startedAt).getTime()) / 3_600_000;
+  const line = (left: string, right: string) => el('p', {class: 'status-line'}, el('b', {}, left), el('span', {class: 'muted'}, right));
+  return [el('div', {class: 'section'},
+    el('div', {style: 'display:flex;align-items:center;justify-content:space-between;gap:8px'}, el('h2', {style: 'font-size:28px'}, 'Status'),
+      el('button', {class: 'pill', onclick: async () => openView({name: 'status'}, {keepScroll: true})}, 'Refresh')),
+    el('div', {class: 'stat-grid'},
+      stat('Discord', s.connected ? 'Connected' : 'Reconnecting'),
+      stat('Response time', `${s.ping} ms`),
+      stat('Running for', hours < 1 ? `${Math.round(hours * 60)} min` : hours < 48 ? `${Math.floor(hours)} h` : `${Math.floor(hours / 24)} days`),
+      stat('Memory', `${s.memoryMb} MB`),
+      stat('yt-dlp', s.ytDlp.version ?? 'not found'),
+      stat('yt-dlp auto-update', s.ytDlp.autoUpdate ? 'On' : 'Off')),
+    el('h2', {}, 'Voice channels'),
+    ...(s.rooms.length ? s.rooms.map(room => line(room.channel, room.song ?? 'Nothing playing')) : [el('p', {class: 'empty'}, 'Not in a voice channel.')]),
+    s.helpers.length ? el('h2', {}, 'Extra bots') : null,
+    ...s.helpers.map(bot => el('p', {class: 'status-line'}, el('b', {}, bot.name), el('span', {class: 'muted'}, bot.state), bot.invite ? el('a', {class: 'pill', href: bot.invite, target: '_blank', rel: 'noopener'}, 'Invite') : null)),
+    el('h2', {}, 'Songs that couldn\'t play'),
+    ...(s.problems.length ? s.problems.map(problem => line(problem.title, `${new Date(problem.at).toLocaleString()} · ${problem.reason}`)) : [el('p', {class: 'empty'}, 'None since the last restart.')]))];
 }
 
 async function loadRadio() {
@@ -1243,6 +1280,7 @@ function renderSide(): Child[] {
     el('div', {class: 'tabs', role: 'tablist'}, tab('playlists', 'Playlists'), tab('artists', 'Artists'), tab('history', 'History'), tab('sessions', 'Sessions')),
     filterInput,
     el('div', {class: 'scroll'}, ...(items.length ? items : [el('p', {class: 'empty'}, libTab === 'playlists' ? 'No playlists yet. Use Create.' : 'Nothing here yet.')])),
+    el('button', {class: `status-link${view.name === 'status' ? ' on' : ''}`, onclick: () => openView({name: 'status'})}, 'Bot status'),
   ];
 }
 

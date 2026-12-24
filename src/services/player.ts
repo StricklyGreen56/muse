@@ -22,6 +22,7 @@ import {
   VoiceConnectionStatus,
 } from '@discordjs/voice';
 import FileCacheProvider from './file-cache.js';
+import {noteProblem} from './problems.js';
 import {PlaybackAttemptTracker, type PlaybackAttemptContext, type PlaybackAttemptToken} from './playback-attempt.js';
 import {
   DEFAULT_VOLUME,
@@ -135,6 +136,18 @@ export interface PlayerOptions {
   showChannel?: () => boolean;
   /** Joins voice as another bot account instead of the main one. */
   voice?: {group: string; adapterFor: (guildId: string) => DiscordGatewayAdapterCreator | undefined};
+}
+
+/** Everything needed to continue after a restart. */
+export interface PlayerSnapshot {
+  channelId: string;
+  songs: QueuedSong[]; // The current song first
+  position: number;
+  paused: boolean;
+  volume?: number;
+  loopSong: boolean;
+  loopQueue: boolean;
+  effects: AudioEffects;
 }
 
 export default class {
@@ -351,6 +364,52 @@ export default class {
     }
 
     this.requestPlayingMessageUpdate();
+  }
+
+  snapshot(): PlayerSnapshot | null {
+    const current = this.getCurrent();
+    const channelId = this.voiceConnection?.joinConfig.channelId;
+    if (!current || !channelId) {
+      return null;
+    }
+
+    return {
+      channelId,
+      songs: [current, ...this.getQueue()],
+      position: this.positionInSeconds,
+      paused: this.status === STATUS.PAUSED && !this.pausedForEmptyRoom,
+      volume: this.volume,
+      loopSong: this.loopCurrentSong,
+      loopQueue: this.loopCurrentQueue,
+      effects: this.audioEffects,
+    };
+  }
+
+  /** Joins the channel and continues from a snapshot. In an empty room it waits for someone to come back. */
+  async restore(channel: VoiceChannel, saved: PlayerSnapshot, {paused: roomEmpty = false} = {}): Promise<void> {
+    await this.connect(channel);
+    if (this.getCurrent()) {
+      return; // Something was queued while joining.
+    }
+
+    this.queue = [...saved.songs];
+    this.queuePosition = 0;
+    this.currentQueueEntryVersion++;
+    this.volume = saved.volume;
+    this.loopCurrentSong = saved.loopSong;
+    this.loopCurrentQueue = saved.loopQueue;
+    this.audioEffects = mergeEffects(NO_EFFECTS, {...saved.effects});
+    // Looks like a song that was paused there, so play() continues it instead of starting over.
+    const current = this.getCurrent()!;
+    this.status = STATUS.PAUSED;
+    this.nowPlaying = current;
+    this.nowPlayingQueueEntryVersion = this.currentQueueEntryVersion;
+    this.positionInSeconds = current.isLive ? 0 : Math.max(0, Math.min(saved.position, current.length - 1));
+    this.listeningSession?.prepare(channel.id, current.addedInChannelId);
+    this.pausedForEmptyRoom = roomEmpty && !saved.paused;
+    if (!saved.paused && !roomEmpty) {
+      await this.play();
+    }
   }
 
   /** 24/7 mode keeps the bot in an empty channel; the music waits until someone is back. */
@@ -1121,11 +1180,13 @@ export default class {
       || error instanceof FfmpegMediaUnavailableError
       || isGone) {
       const detail = error instanceof Error ? error.message : 'media returned HTTP 410';
+      noteProblem(this.guildId, playback.song.title, sanitizeFfmpegError(detail));
       console.warn(`Skipping unplayable track for guild ${this.guildId} (${getMediaIdentifierForLog(playback.song)}): ${detail}`);
       await this.advancePastUnplayableTrack();
       return;
     }
 
+    noteProblem(this.guildId, playback.song.title, sanitizeFfmpegError(error));
     throw error;
   }
 

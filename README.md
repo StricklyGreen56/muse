@@ -151,7 +151,8 @@ Adding more music while Muse is still connected continues the same session and
 returns the card to the classic player. The history stays saved for the next
 recap. Stopping playback or disconnecting ends the session and leaves its recap
 in the channel. History is saved in Muse's database and remains available after
-a restart; music and the queue are not resumed automatically.
+a restart. If Muse restarts while people are listening, it rejoins the channel,
+continues the song where it was (to within ten seconds) and keeps the queue.
 
 The timer updates every five seconds by default. Set
 `PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS` in `.env` to a whole number of seconds
