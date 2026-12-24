@@ -1,3 +1,4 @@
+import {botUserIds} from './bot-users.js';
 import {prisma} from './db.js';
 
 export type HistorySort = 'recent' | 'top' | 'skipped' | 'az' | 'order';
@@ -219,7 +220,10 @@ export const computeStats = (entries: HistoryEntry[]): HistoryStats => {
       artists.set(artist, (artists.get(artist) ?? 0) + 1);
     }
 
-    requesters.set(entry.requestedBy, (requesters.get(entry.requestedBy) ?? 0) + 1);
+    if (!botUserIds.has(entry.requestedBy)) {
+      requesters.set(entry.requestedBy, (requesters.get(entry.requestedBy) ?? 0) + 1);
+    }
+
     const day = formatDay(entry.startedAt);
     days.set(day, (days.get(day) ?? 0) + 1);
     sessions.add(entry.sessionId);
@@ -361,13 +365,16 @@ export const computeWrapped = (allEntries: HistoryEntry[], year: number): Wrappe
       artists.set(artist, (artists.get(artist) ?? 0) + 1);
     }
 
+    const isAutoplay = botUserIds.has(entry.requestedBy);
     const dj = djs.get(entry.requestedBy) ?? {plays: 0, skipped: 0};
     dj.plays++;
     if (entry.status === 'skipped') {
       dj.skipped++;
     }
 
-    djs.set(entry.requestedBy, dj);
+    if (!isAutoplay) {
+      djs.set(entry.requestedBy, dj);
+    }
 
     const end = entry.endedAt ?? entry.startedAt;
     const session = sessions.get(entry.sessionId) ?? {start: entry.startedAt, end, songs: 0, people: new Set<string>()};
@@ -380,7 +387,10 @@ export const computeWrapped = (allEntries: HistoryEntry[], year: number): Wrappe
     }
 
     session.songs++;
-    session.people.add(entry.requestedBy);
+    if (!isAutoplay) {
+      session.people.add(entry.requestedBy);
+    }
+
     sessions.set(entry.sessionId, session);
 
     const dayKey = `${songKey(entry)}@${formatDay(entry.startedAt)}`;

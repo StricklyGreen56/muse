@@ -4,6 +4,7 @@ import Player from '../services/player.js';
 import FileCacheProvider from '../services/file-cache.js';
 import type YoutubeAPI from '../services/youtube-api.js';
 import Config from '../services/config.js';
+import {findSimilarSong} from '../services/autoplay.js';
 import ListeningSession from '../services/listening-session.js';
 import SessionHistoryStore from '../services/session-history-store.js';
 
@@ -34,6 +35,7 @@ export default class {
         async song => this.youtubeAPI.findAudioFallback(song),
         this.config.PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
         this.sessionHistoryStore ? new ListeningSession(guildId, this.sessionHistoryStore) : undefined,
+        {findSimilarSong},
       );
 
       this.guildPlayers.set(guildId, player);

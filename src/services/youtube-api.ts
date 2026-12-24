@@ -29,6 +29,9 @@ const EDITED_VERSION_WORDS = ['clean', 'clean version', 'radio edit', 'radio ver
 
 const hasWord = (text: string, word: string) => new RegExp(`\\b${word}\\b`).test(text);
 
+/** A cover, live cut, lyric video, sped-up or censored upload, going by its title. */
+export const isUnwantedVersion = (title: string) => [...UNWANTED_VERSION_WORDS, ...EDITED_VERSION_WORDS].some(word => hasWord(title.toLowerCase(), word));
+
 /**
  * Orders search hits. Every search pushes clean / radio-edit uploads to the
  * bottom; Spotify tracks also prefer official audio over lyric videos, live

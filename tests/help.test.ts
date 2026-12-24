@@ -112,13 +112,14 @@ describe('/help integration', () => {
     await client.listeners('interactionCreate')[0](interaction);
 
     expect(reply).toHaveBeenCalledOnce();
-    const payload = reply.mock.calls[0][0] as {content: string; ephemeral: boolean; embeds: Array<{data: {description: string}}>};
-    const guide = payload.embeds[0].data.description;
+    const payload = reply.mock.calls[0][0] as {ephemeral: boolean; embeds: Array<{data: {description: string}}>};
+    const guide = payload.embeds[1].data.description;
     expect(payload.ephemeral).toBe(true);
-    expect(payload.content.length).toBeGreaterThan(0);
-    expect(payload.content.length).toBeLessThanOrEqual(2000);
+    const lengths = payload.embeds.map(embed => embed.data.description.length);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(4096);
+    expect(lengths.reduce((sum, length) => sum + length, 0)).toBeLessThan(5900);
     for (const command of commands) {
-      expect(payload.content).toContain(`**/${command.slashCommand.name}** — ${command.slashCommand.description}`);
+      expect(payload.embeds[0].data.description).toContain(`**/${command.slashCommand.name}** — ${command.slashCommand.description}`);
     }
     expect(guide).toContain('Your confirmation is private');
     expect(guide).toContain('View full history');

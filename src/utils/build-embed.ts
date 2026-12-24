@@ -5,6 +5,7 @@ import {MediaSource, STATUS, type QueuedSong} from '../services/player-types.js'
 import getProgressBar from './get-progress-bar.js';
 import {prettyTime} from './time.js';
 import {truncate} from './string.js';
+import {describeEffects} from './audio-effects.js';
 import {isDiscordAttachment} from './discord-attachments.js';
 
 const getMaxSongTitleLength = (title: string) => {
@@ -60,9 +61,10 @@ const getPlayerUI = (player: Player) => {
   const elapsedTime = song.isLive ? 'live' : `${prettyTime(position)}/${prettyTime(song.length)}`;
   const loop = player.loopCurrentSong ? '🔂' : player.loopCurrentQueue ? '🔁' : '';
   const vol: string = typeof player.getVolume() === 'number' ? `${player.getVolume()!}%` : '';
+  const effects = describeEffects(player.effects);
   // Keep the slider outside inline code so Discord renders its emoji and rail
   // graphically, matching the original Muse playback UI.
-  return `${button} ${progressBar} \`[${elapsedTime}]\`🔉 ${vol} ${loop}`;
+  return `${button} ${progressBar} \`[${elapsedTime}]\`🔉 ${vol} ${loop}${effects ? `\n${effects}` : ''}`;
 };
 
 export const buildPlayingMessageEmbed = (player: Player): EmbedBuilder => {

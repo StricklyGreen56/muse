@@ -162,7 +162,9 @@ export default class AddQueryToQueue {
       }
     }
 
-    extraMsg = [statusMsg, extraMsg].filter(Boolean).join(', ');
+    // A radio station never ends by itself, so say why the new song isn't playing.
+    const radioNote = !didSkipCurrentTrack && player.getCurrent()?.isLive && player.getCurrent() !== queuedSongs[0] ? 'skip the live stream to hear it' : '';
+    extraMsg = [statusMsg, extraMsg, radioNote].filter(Boolean).join(', ');
     if (extraMsg !== '') {
       extraMsg = ` (${extraMsg})`;
     }

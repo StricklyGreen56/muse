@@ -39,6 +39,9 @@ import {getGuildSettings} from '../utils/get-guild-settings.js';
 import {buildPlayingMessageEmbed} from '../utils/build-embed.js';
 import {getWebMediaSource, getYouTubeMediaSource, YtDlpMediaUnavailableError, type YtDlpMediaSource} from '../utils/yt-dlp.js';
 import {signedAttachmentUrl} from '../utils/discord-attachments.js';
+import {effectFilters, mergeEffects, NO_EFFECTS, playbackRate, type AudioEffects} from '../utils/audio-effects.js';
+import {getSizeWithoutBots} from '../utils/channels.js';
+import {updateVoiceSettings} from '../utils/voice-settings.js';
 import {Setting} from '@prisma/client';
 import {DEFAULT_PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS} from '../utils/constants.js';
 
@@ -51,6 +54,12 @@ const MAX_MEDIA_AVAILABILITY_WAIT_MS = 60_000;
 const MEDIA_FORBIDDEN_RETRY_DELAYS_MS = [5_000, 10_000];
 const PREFETCH_LEAD_SECONDS = 60;
 const PREFETCH_MAX_AGE_MS = 10 * 60 * 1000;
+// Give up on autoplay when this many picks in a row can't be played.
+const MAX_AUTOPLAY_FAILURES = 5;
+// Songs are encoded once for the cache and once for Discord, so the first pass keeps extra detail.
+const STREAM_BITRATE_KBPS = 192;
+const MIN_VOICE_BITRATE = 128_000;
+const MAX_VOICE_BITRATE = 384_000;
 const VOICE_CONNECTION_ATTEMPTS = 3;
 const VOICE_CONNECTION_ATTEMPT_TIMEOUT_MS = 20_000;
 
@@ -119,6 +128,13 @@ type PlayingMessageState = {
   retryTimer?: NodeJS.Timeout;
 };
 
+export interface PlayerOptions {
+  /** Picks the next song from what has played, for autoplay. */
+  findSimilarSong?: (played: SongMetadata[]) => Promise<SongMetadata | null>;
+  /** Joins voice as another bot account instead of the main one. */
+  voice?: {group: string; adapterFor: (guildId: string) => DiscordGatewayAdapterCreator | undefined};
+}
+
 export default class {
   public voiceConnection: VoiceConnection | null = null;
   public status = STATUS.PAUSED;
@@ -151,6 +167,10 @@ export default class {
   private readonly ageRestrictedFallbackResolver?: AgeRestrictedFallbackResolver;
   private disconnectTimer: NodeJS.Timeout | null = null;
   private prefetchedMedia?: {song: QueuedSong; fetchedAt: number; mediaSource: Promise<YtDlpMediaSource | null>};
+  private audioEffects: AudioEffects = NO_EFFECTS;
+  private autoplayPick?: {after: QueuedSong; song: Promise<QueuedSong | null>};
+  private autoplayFailures = 0;
+  private pausedForEmptyRoom = false;
 
   private readonly channelToSpeakingUsers: Map<string, Set<string>> = new Map();
   private volumeBeforeVoiceActivity?: number;
@@ -164,6 +184,7 @@ export default class {
     ageRestrictedFallbackResolver?: AgeRestrictedFallbackResolver,
     playingMessageUpdateIntervalSeconds = DEFAULT_PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
     public readonly listeningSession?: ListeningSession,
+    private readonly options: PlayerOptions = {},
   ) {
     this.fileCache = fileCache;
     this.guildId = guildId;
@@ -240,6 +261,8 @@ export default class {
     this.voiceConnectionGeneration++;
     this.pendingConnection = undefined;
     this.prefetchedMedia = undefined;
+    this.autoplayPick = undefined;
+    this.pausedForEmptyRoom = false;
     this.playbackAttempts.invalidate();
     this.voiceActivitySessionGeneration++;
 
@@ -285,6 +308,47 @@ export default class {
 
   getPosition(): number {
     return this.positionInSeconds;
+  }
+
+  get effects(): AudioEffects {
+    return this.audioEffects;
+  }
+
+  /** How many song seconds pass per real second right now. */
+  get playbackRate(): number {
+    return playbackRate(this.audioEffects, this.getCurrent()?.isLive);
+  }
+
+  /** Changes the sound and restarts the current song at the same spot so it's heard right away. */
+  async setEffects(changes: Record<string, unknown>): Promise<void> {
+    const previous = this.audioEffects;
+    this.audioEffects = mergeEffects(previous, changes);
+    const song = this.getCurrent();
+    if (!song || !this.voiceConnection || this.status === STATUS.IDLE || JSON.stringify(previous) === JSON.stringify(this.audioEffects)) {
+      return;
+    }
+
+    if (!song.isLive) {
+      await this.seek(Math.max(0, Math.min(this.positionInSeconds, song.length - 1)), {preservePausedState: true});
+    } else if (this.status === STATUS.PLAYING) {
+      await this.play();
+    }
+
+    this.requestPlayingMessageUpdate();
+  }
+
+  /** 24/7 mode keeps the bot in an empty channel; the music waits until someone is back. */
+  async setRoomEmpty(empty: boolean): Promise<void> {
+    if (empty && this.status === STATUS.PLAYING) {
+      this.pause();
+      this.pausedForEmptyRoom = true;
+    } else if (!empty && this.pausedForEmptyRoom) {
+      this.pausedForEmptyRoom = false;
+      if (this.status === STATUS.PAUSED && this.getCurrent()) {
+        await this.play();
+        this.requestPlayingMessageUpdate();
+      }
+    }
   }
 
   /**
@@ -350,7 +414,12 @@ export default class {
     this.playbackAttempts.invalidate();
     this.status = STATUS.PAUSED;
 
-    if (this.audioPlayer) {
+    if (this.audioPlayer && this.getCurrent()?.isLive) {
+      // A paused broadcast keeps downloading and falls behind. Drop it; resuming reconnects live.
+      this.stopAudioPlayer(true);
+      this.audioPlayer = null;
+      this.audioResource = null;
+    } else if (this.audioPlayer) {
       this.audioPlayer.pause();
     }
 
@@ -667,6 +736,54 @@ export default class {
     return this.voiceActivityVolumeTarget ?? this.volume ?? this.defaultVolume;
   }
 
+  /** Drops a pending "nothing is playing" goodbye. */
+  cancelIdleDisconnect(): void {
+    if (this.disconnectTimer) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
+  }
+
+  leaveIfIdle(): void {
+    if (this.voiceConnection && this.status !== STATUS.PLAYING && !this.getCurrent()) {
+      this.disconnect();
+    }
+  }
+
+  /** Joins a channel with nothing to play yet. */
+  async waitIn(channel: VoiceChannel): Promise<void> {
+    await this.connect(channel);
+    if (!this.getCurrent()) {
+      this.status = STATUS.IDLE;
+    }
+  }
+
+  /** Plays a song like the last one if the queue has run out. */
+  async startAutoplay(): Promise<void> {
+    const last = this.queue[this.queue.length - 1];
+    const {voiceConnection, currentChannel} = this;
+    if (this.status !== STATUS.IDLE || !last || last.isLive || !voiceConnection || !currentChannel || this.autoplayFailures >= MAX_AUTOPLAY_FAILURES) {
+      return;
+    }
+
+    let song = await this.pickAutoplaySong(last);
+    if (!song && this.autoplayPick?.after === last) {
+      // It may have been looked up before autoplay was switched on, or failed once.
+      this.autoplayPick = undefined;
+      song = await this.pickAutoplaySong(last);
+    }
+
+    // Someone may have queued a song, or everyone may have left, during the lookup.
+    if (!song || this.status !== STATUS.IDLE || this.getCurrent() || this.voiceConnection !== voiceConnection
+      || getSizeWithoutBots(currentChannel) === 0) {
+      return;
+    }
+
+    this.autoplayFailures++;
+    this.add(song);
+    await this.play();
+  }
+
   private async connectWithRetries(channel: VoiceChannel, generation: number): Promise<void> {
     const settings = await getGuildSettings(this.guildId);
     if (generation !== this.voiceConnectionGeneration) {
@@ -675,12 +792,19 @@ export default class {
 
     this.defaultVolume = settings.defaultVolume ?? DEFAULT_VOLUME;
 
+    const {voice} = this.options;
+    const adapterCreator = voice ? voice.adapterFor(channel.guild.id) : channel.guild.voiceAdapterCreator;
+    if (!adapterCreator && voice) {
+      throw new Error('The extra bot isn\'t in this server.');
+    }
+
     for (let attempt = 1; attempt <= VOICE_CONNECTION_ATTEMPTS; attempt++) {
       const voiceConnection = joinVoiceChannel({
         channelId: channel.id,
         guildId: channel.guild.id,
         selfDeaf: false,
-        adapterCreator: channel.guild.voiceAdapterCreator as DiscordGatewayAdapterCreator,
+        ...(voice ? {group: voice.group} : {}),
+        adapterCreator: adapterCreator as DiscordGatewayAdapterCreator,
       });
 
       this.voiceConnection = voiceConnection;
@@ -719,6 +843,11 @@ export default class {
         await entersState(voiceConnection, VoiceConnectionStatus.Ready, VOICE_CONNECTION_ATTEMPT_TIMEOUT_MS);
         if (generation !== this.voiceConnectionGeneration || this.voiceConnection !== voiceConnection) {
           throw new Error('Voice connection attempt was cancelled.');
+        }
+
+        if (settings.stayInVoice && !voice && settings.stayChannelId !== channel.id) {
+          // Remember where to come back to after a restart.
+          void updateVoiceSettings(this.guildId, {stayChannelId: channel.id}).catch(() => undefined);
         }
 
         return;
@@ -991,7 +1120,7 @@ export default class {
   private getAudioCacheKey(song: QueuedSong, to?: number): string {
     // Cached audio starts at zero but may end at a chapter or SponsorBlock boundary.
     // Version the key to avoid reusing legacy URL-only entries with unknown bounds.
-    return JSON.stringify(['audio-v2', song.source, song.url, to ?? null]);
+    return JSON.stringify(['audio-v3', song.source, song.url, to ?? null]);
   }
 
   private async getStream(
@@ -1010,7 +1139,13 @@ export default class {
     }
 
     if (song.source === MediaSource.HLS) {
-      return this.createReadStream({url: song.url, cacheKey: song.url});
+      return this.createReadStream({
+        url: song.url,
+        cacheKey: song.url,
+        // Internet radio drops out now and then; let FFmpeg reconnect instead of ending the song.
+        ffmpegInputOptions: ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '15', '-re'],
+        audioFilters: effectFilters(this.audioEffects, true),
+      });
     }
 
     return this.getCachedOrRemoteStream(song, options, playback);
@@ -1025,6 +1160,8 @@ export default class {
     let ffmpegInput: string | null;
     const ffmpegInputOptions: string[] = [];
     let shouldCacheVideo = false;
+    // Only the untouched sound is cached; effects are added on the way out.
+    const audioFilters = effectFilters(this.audioEffects, song.isLive);
 
     const cacheKey = this.getAudioCacheKey(song, options.to);
     const cacheHash = this.getHashForCache(cacheKey);
@@ -1050,7 +1187,7 @@ export default class {
 
       // Don't cache livestreams or long videos
       const MAX_CACHE_LENGTH_SECONDS = 30 * 60; // 30 minutes
-      shouldCacheVideo = !mediaSource.isLive && !song.isLive && song.length < MAX_CACHE_LENGTH_SECONDS && !options.seek;
+      shouldCacheVideo = !mediaSource.isLive && !song.isLive && song.length < MAX_CACHE_LENGTH_SECONDS && !options.seek && !audioFilters;
 
       debug(shouldCacheVideo ? 'Caching video' : 'Not caching video');
 
@@ -1086,6 +1223,7 @@ export default class {
       cacheKey,
       ffmpegInputOptions,
       cache: shouldCacheVideo,
+      audioFilters,
     };
 
     try {
@@ -1118,7 +1256,7 @@ export default class {
     }
 
     this.playPositionInterval = setInterval(() => {
-      this.positionInSeconds++;
+      this.positionInSeconds += this.playbackRate;
       this.secondsSincePlayingMessageUpdate++;
       // Reuse the playback clock so paused and idle time never trigger edits.
       if (this.secondsSincePlayingMessageUpdate >= this.playingMessageUpdateIntervalSeconds) {
@@ -1131,6 +1269,7 @@ export default class {
   }
 
   private recordStartedTrack(song: QueuedSong, queueEntryId: number, connection: VoiceConnection): void {
+    this.autoplayFailures = 0;
     this.listeningSession?.startTrack(song, connection.joinConfig.channelId!, queueEntryId);
     if (this.playingMessage?.keepAfterFinish && this.playingMessage.terminalState === 'finished') {
       this.playingMessage.terminalState = undefined;
@@ -1224,6 +1363,10 @@ export default class {
   private prefetchNextSongIfDue(): void {
     const current = this.getCurrent();
     const next = this.queue[this.queuePosition + 1];
+    if (current && !next && !current.isLive && current.length - this.positionInSeconds <= PREFETCH_LEAD_SECONDS) {
+      void this.pickAutoplaySong(current);
+    }
+
     if (!current || !next || this.loopCurrentSong || this.prefetchedMedia?.song === next) {
       return;
     }
@@ -1472,9 +1615,14 @@ export default class {
     this.requestPlayingMessageUpdate();
 
     const settings = await getGuildSettings(this.guildId);
+    if (settings.autoplay) {
+      void this.startAutoplay().catch((error: unknown) => {
+        console.warn(`Autoplay failed for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
+      });
+    }
 
     const {secondsToWaitAfterQueueEmpties} = settings;
-    if (secondsToWaitAfterQueueEmpties !== 0) {
+    if (secondsToWaitAfterQueueEmpties !== 0 && !settings.stayInVoice) {
       this.disconnectTimer = setTimeout(() => {
         // Make sure we are not accidentally playing
         // when disconnecting
@@ -1483,6 +1631,29 @@ export default class {
         }
       }, secondsToWaitAfterQueueEmpties * 1000);
     }
+  }
+
+  /** Looks up a similar song once per finished song, so it's usually ready before the queue runs out. */
+  private async pickAutoplaySong(after: QueuedSong): Promise<QueuedSong | null> {
+    if (this.autoplayPick?.after !== after) {
+      const played = this.queue.slice(-50);
+      const song = (async () => {
+        const {findSimilarSong} = this.options;
+        if (!findSimilarSong || this.loopCurrentSong || this.loopCurrentQueue || !(await getGuildSettings(this.guildId)).autoplay) {
+          return null;
+        }
+
+        const found = await findSimilarSong(played);
+        // Autoplay songs belong to the bot, so nobody is blamed for them.
+        return found && {...found, addedInChannelId: after.addedInChannelId, requestedBy: this.currentChannel?.client.user?.id ?? after.requestedBy};
+      })().catch((error: unknown) => {
+        console.warn(`Autoplay couldn't find a similar song for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
+        return null;
+      });
+      this.autoplayPick = {after, song};
+    }
+
+    return this.autoplayPick.song;
   }
 
   private buildFfmpegHeaderOptions(headers: Record<string, string>) {
@@ -1513,7 +1684,7 @@ export default class {
   }
 
   private async createRemoteReadStream(
-    options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; cache?: boolean},
+    options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; cache?: boolean; audioFilters?: string},
     isCurrent: () => boolean,
   ): Promise<Readable | null> {
     for (const delayMs of MEDIA_FORBIDDEN_RETRY_DELAYS_MS) {
@@ -1544,7 +1715,7 @@ export default class {
     return isCurrent() ? this.createReadStream(options) : null;
   }
 
-  private async createReadStream(options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; cache?: boolean}): Promise<Readable> {
+  private async createReadStream(options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; cache?: boolean; audioFilters?: string}): Promise<Readable> {
     return new Promise((resolve, reject) => {
       const capacitor = new WriteStream();
       const startupProbeStream = capacitor.createReadStream();
@@ -1669,6 +1840,7 @@ export default class {
         .inputOptions(options?.ffmpegInputOptions ?? ['-re'])
         .noVideo()
         .audioCodec('libopus')
+        .outputOptions(['-b:a', `${STREAM_BITRATE_KBPS}k`, ...(options.audioFilters ? ['-af', options.audioFilters] : [])])
         .outputFormat('webm')
         .on('error', error => {
           destroyCacheWrite();
@@ -1745,6 +1917,10 @@ export default class {
       inputType: StreamType.WebmOpus,
       inlineVolume: true,
     });
+    // Use the best quality the voice channel is set to, but never worse than a good default.
+    // Prism's own setBitrate stops at 128 kbps, so ask the Opus encoder behind it.
+    const encoder = (resource.encoder as unknown as {encoder?: {setBitrate?: (bitrate: number) => void}} | undefined)?.encoder;
+    encoder?.setBitrate?.(Math.min(MAX_VOICE_BITRATE, Math.max(MIN_VOICE_BITRATE, this.currentChannel?.bitrate ?? 0)));
     this.audioResourceInputs.set(resource, stream);
     return resource;
   }

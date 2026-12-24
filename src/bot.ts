@@ -8,6 +8,8 @@ import debug from './utils/debug.js';
 import handleGuildCreate from './events/guild-create.js';
 import handleVoiceStateUpdate from './events/voice-state-update.js';
 import errorMsg from './utils/error-msg.js';
+import {botUserIds} from './utils/bot-users.js';
+import {rejoinStayChannels} from './utils/voice-settings.js';
 import {isUserInVoice} from './utils/channels.js';
 import Config from './services/config.js';
 import {generateDependencyReport} from '@discordjs/voice';
@@ -16,6 +18,7 @@ import {Routes} from 'discord-api-types/v10';
 import registerCommandsOnGuild from './utils/register-commands-on-guild.js';
 import {commandDefinitions} from './utils/command-definitions.js';
 import {BOT_INVITE_PERMISSIONS} from './utils/constants.js';
+import type PlayerManager from './managers/player.js';
 import type SessionPlayer from './services/session-player.js';
 import {SESSION_BUTTON_PREFIX} from './utils/build-session-message.js';
 
@@ -225,6 +228,7 @@ export default class {
 
     this.client.once('ready', async () => {
       debug(generateDependencyReport());
+      botUserIds.add(this.client.user!.id);
 
       try {
         await container.get<SessionPlayer>(TYPES.Services.SessionPlayer).recover(this.client);
@@ -272,6 +276,12 @@ export default class {
       this.client.user!.setPresence(presence);
 
       spinner.succeed(`Ready! Invite the bot with https://discordapp.com/oauth2/authorize?client_id=${this.client.user?.id ?? ''}&scope=bot%20applications.commands&permissions=${BOT_INVITE_PERMISSIONS}`);
+
+      try {
+        await rejoinStayChannels(this.client, container.get<PlayerManager>(TYPES.Managers.Player));
+      } catch (error: unknown) {
+        console.warn(`24/7 rejoin failed: ${sanitizeErrorForLog(error)}`);
+      }
     });
 
     this.client.on('error', console.error);

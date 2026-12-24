@@ -910,7 +910,7 @@ describe('initial audio preparation', () => {
     expect(fileCache.getEntryFor.mock.calls[0]).toEqual(fileCache.getEntryFor.mock.calls[1]);
     expect(createReadStream).toHaveBeenCalledWith(expect.objectContaining({
       url: '/cached/chapter.webm',
-      cacheKey: JSON.stringify(['audio-v2', song.source, song.url, 90]),
+      cacheKey: JSON.stringify(['audio-v3', song.source, song.url, 90]),
       ffmpegInputOptions: ['-ss', '30', '-to', '90'],
     }));
     player.stop();

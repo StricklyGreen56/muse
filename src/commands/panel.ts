@@ -45,6 +45,8 @@ export const buildControlPanel = () => {
       '**🗳️ Vote skip** — half the room agrees, the song gets skipped',
       '**🔁 Wrong version?** — swap a lyric video or live cut for the right one',
       '**🎵 Playlists** — play the server\'s playlists or make your own',
+      '**📻 Radio** — live stations from around the world',
+      '**🎛️ Sound** — bass boost, nightcore, slowed, 8D, speed, EQ, autoplay and 24/7',
       '',
       '*Everything opens privately, just for you. Join a voice channel before adding songs.*',
     ].join('\n'));
@@ -65,6 +67,10 @@ export const buildControlPanel = () => {
       button('vote:skip', {label: 'Vote skip', emoji: '🗳️'}),
       button('swap:open', {label: 'Wrong version?', emoji: '🔁'}),
       button('pl:open:list', {label: 'Playlists', emoji: '🎵', style: ButtonStyle.Primary}),
+    ),
+    buttonRow(
+      button('radio:open', {label: 'Radio', emoji: '📻', style: ButtonStyle.Primary}),
+      button('fx:open', {label: 'Sound', emoji: '🎛️'}),
     ),
   ];
 

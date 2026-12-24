@@ -10,6 +10,7 @@ vi.mock('../src/utils/db.js', () => ({prisma: {
   listeningSession: {findMany: async () => []},
 }}));
 vi.mock('../src/inversify.config.js', () => ({default: {}}));
+vi.mock('../src/utils/get-guild-settings.js', () => ({getGuildSettings: async () => ({autoplay: true, stayInVoice: false})}));
 vi.mock('../src/utils/lyrics.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/utils/lyrics.js')>(),
   findLyrics: vi.fn(async ({title}: {title: string}) => ({found: true, synced: [{time: 1, text: `la la ${title}`}], plain: null, instrumental: false})),

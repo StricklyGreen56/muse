@@ -9,12 +9,16 @@ interface State {
   voice: {name: string; listeners: Person[]} | null;
   current: null | {
     title: string; artist: string; link: string | null; art: string | null; length: number; position: number;
-    paused: boolean; isLive: boolean; requestedBy: Person;
+    paused: boolean; isLive: boolean; rate: number; requestedBy: Person;
   };
   vote: null | {votes: number; needed: number; mine: boolean};
   queue: Array<{position: number; url: string; offset: number; title: string; artist: string; length: number; art: string | null; requestedBy: Person}>;
   queueSize: number;
   volume: number;
+  effects: {preset: string; speed: number; bass: number; mid: number; treble: number};
+  effectsLabel: string;
+  autoplay: boolean;
+  stay: boolean;
   loop: 'off' | 'song' | 'queue';
   canGoBack: boolean;
   currentKey: string | null;
@@ -27,6 +31,7 @@ interface Artist {name: string; plays: number; songs: number; art: string | null
 interface Session {id: string; startedAt: string; endedAt: string | null; songs: number; people: string[]; preview: string[]}
 interface SearchHit {query: string; title: string; artist: string; duration: string; art: string | null}
 interface Lyrics {key: string | null; found: boolean; synced: Array<{time: number; text: string}> | null; plain: string | null; instrumental: boolean}
+interface Station {query: string; name: string; country: string; tags: string[]; bitrate: number; art: string | null}
 interface Wrapped {
   year: number; mine: boolean; plays: number; uniqueSongs: number; sessions: number; minutes: number; skipRate: number;
   busiestDay: {day: string; plays: number} | null; topSongs: HistorySong[]; topArtists: Array<{artist: string; plays: number}>;
@@ -45,11 +50,11 @@ interface AlbumDetail {album: SpAlbum | null; tracks: SpTrack[]; spotifyError?: 
 interface Row {
   query: string; title: string; artist: string; art: string | null; length?: number; sub?: string; col?: string; explicit?: boolean;
   ctx: 'queue' | 'playlist' | 'history' | 'search' | 'current';
-  position?: number; url?: string; offset?: number; playlistSongId?: string; playing?: boolean;
+  position?: number; url?: string; offset?: number; playlistSongId?: string; playing?: boolean; live?: boolean;
 }
 
 type View =
-  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'}
+  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'}
   | {name: 'playlist'; id: string} | {name: 'artist'; id: string; sid?: string} | {name: 'session'; id: string} | {name: 'album'; id: string};
 
 // ---------- state ----------
@@ -72,6 +77,10 @@ let searchQuery = '';
 let searchHits: SearchHit[] = [];
 let searchSpotify: {artists: SpArtist[]; albums: SpAlbum[]} = {artists: [], albums: []};
 let topExpanded = false;
+let radio: {genres: string[]; stations: Station[]} = {genres: [], stations: []};
+let radioQuery = '';
+let radioGenre = '';
+let radioLoading = false;
 let discTab: 'Album' | 'Single' | 'Compilation' = 'Album';
 let searching = false;
 let lyrics: Lyrics | null = null;
@@ -171,6 +180,8 @@ const ICON: Record<string, string> = {
   queue: 'M4 6h16M4 12h16M4 18h10M18 16v4l3-2z',
   volume: 'M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7',
   down: 'M6 9l6 6 6-6',
+  sliders: 'M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4M16 4v4M8 10v4M14 16v4',
+  radio: 'M4 9h16v11H4zM7 9l10-5M15 14.5h.01M7 13h4M7 16h4',
 };
 const svg = (name: string, size = 18, fill = false) => {
   const ns = 'http://www.w3.org/2000/svg';
@@ -410,6 +421,7 @@ function songMenu(row: Row): MenuItem[] {
       {label: state?.vote?.mine ? 'Voted to skip ✓' : 'Vote skip', run: () => act({action: 'voteskip'})},
       {label: 'Wrong version?', run: wrongVersionDialog},
       {label: 'Show lyrics', run: () => openView({name: 'lyrics'})},
+      {label: 'Sound and modes', run: soundDialog},
     );
   } else {
     if (row.ctx !== 'queue') {
@@ -426,11 +438,11 @@ function songMenu(row: Row): MenuItem[] {
     {label: 'Save to playlist', submenu: () => saveToItems(() => [row])},
     {label: '', sep: true},
   );
-  if (row.artist) {
+  if (row.artist && !row.live) {
     items.push({label: 'Go to artist', run: () => openView({name: 'artist', id: row.artist})});
   }
 
-  if (row.query) {
+  if (/^https?:/.test(row.query)) {
     items.push({label: 'Copy link', run: () => copyText(row.query)});
   }
 
@@ -513,6 +525,49 @@ const importDialog = () => formDialog('Import a playlist', 'Spotify, YouTube, So
   }
 });
 
+const PRESETS: Array<[string, string]> = [['off', 'Normal'], ['bass', 'Bass boost'], ['nightcore', 'Nightcore'], ['slowed', 'Slowed + reverb'], ['8d', '8D']];
+const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5];
+
+/** Effects, EQ, speed, autoplay and 24/7. Redraws itself after each change. */
+function soundDialog() {
+  const s = state!;
+  const can = s.me.inBotChannel;
+  const change = async (body: Record<string, unknown>) => {
+    await act(body);
+    soundDialog();
+  };
+
+  const pill = (label: string, on: boolean, run: () => unknown, disabled = !can) => el('button', {type: 'button', class: `pill${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', disabled, onclick: run}, label);
+  const slider = (key: 'bass' | 'mid' | 'treble', label: string) => {
+    const value = el('span', {class: 'eq-value'}, `${s.effects[key] > 0 ? '+' : ''}${s.effects[key]} dB`);
+    const range = el('input', {type: 'range', min: -10, max: 10, step: 1, value: s.effects[key], 'aria-label': label, disabled: !can}) as HTMLInputElement;
+    range.addEventListener('input', () => {
+      value.textContent = `${Number(range.value) > 0 ? '+' : ''}${range.value} dB`;
+    });
+    range.addEventListener('change', async () => change({action: 'effects', effects: {[key]: Number(range.value)}}));
+    return el('label', {class: 'eq-row'}, el('span', {}, label), range, value);
+  };
+
+  const live = Boolean(s.current?.isLive);
+  showDialog('Sound and modes',
+    can ? null : el('p', {class: 'muted', style: 'margin:0'}, 'Join the bot\'s voice channel to change the sound.'),
+    el('b', {}, 'Effect'),
+    el('div', {class: 'chips'}, ...PRESETS.map(([key, label]) => pill(label, s.effects.preset === key, async () => change({action: 'effects', effects: {preset: key}})))),
+    el('b', {}, 'Speed'),
+    el('div', {class: 'chips'}, ...SPEEDS.map(speed => pill(`${speed}x`, s.effects.speed === speed, async () => change({action: 'effects', effects: {speed}})))),
+    live ? el('p', {class: 'muted', style: 'margin:0'}, 'Speed effects don\'t apply to live radio.') : null,
+    el('b', {}, 'EQ'),
+    slider('bass', 'Bass'), slider('mid', 'Mids'), slider('treble', 'Treble'),
+    el('b', {}, 'Modes'),
+    el('div', {class: 'chips'},
+      pill(`Autoplay ${s.autoplay ? 'on' : 'off'}`, s.autoplay, async () => change({action: 'autoplay', on: !s.autoplay})),
+      pill(`24/7 ${s.stay ? 'on' : 'off'}`, s.stay, async () => change({action: 'stay', on: !s.stay}), s.voice ? !can : !s.me.inVoice)),
+    el('p', {class: 'muted', style: 'margin:0'}, 'Autoplay plays similar songs when the queue ends. 24/7 keeps the bot in the voice channel. The sound changes for everyone.'),
+    el('div', {class: 'row-end'},
+      el('button', {type: 'button', class: 'pill', disabled: !can || !s.effectsLabel, onclick: async () => change({action: 'effects', effects: {preset: 'off', speed: 1, bass: 0, mid: 0, treble: 0}})}, 'Reset sound'),
+      el('button', {type: 'button', class: 'pill on', onclick: closeDialog}, 'Done')));
+}
+
 async function wrongVersionDialog() {
   const list = el('div', {class: 'tracks'}, el('p', {class: 'muted'}, 'Looking for other versions…'));
   showDialog('Pick the right version', list);
@@ -585,7 +640,7 @@ const queueRows = (): Row[] => (state?.queue ?? []).map(song => ({
 
 const currentRow = (): Row | null => {
   const current = state?.current;
-  return current ? {query: current.link ?? '', title: current.title, artist: current.artist, art: current.art, length: current.length, ctx: 'current', col: current.requestedBy.name, playing: true} : null;
+  return current ? {query: current.link ?? '', title: current.title, artist: current.artist, art: current.art, length: current.length, ctx: 'current', col: current.requestedBy.name, playing: true, live: current.isLive} : null;
 };
 
 // ---------- views ----------
@@ -625,6 +680,9 @@ async function openView(next: View, {keepScroll = false} = {}) {
       detail = await api<Wrapped>(g(`/api/wrapped${wrappedMine ? '?me=1' : ''}`));
     } else {
       detail = null;
+      if (next.name === 'radio' && radio.genres.length === 0) {
+        void loadRadio();
+      }
     }
   } catch (error: unknown) {
     toast(`🚫 ${(error as Error).message}`);
@@ -665,6 +723,7 @@ function renderMain(): Node[] {
     case 'session': return sessionView();
     case 'history': return historyView();
     case 'year': return yearView();
+    case 'radio': return radioView();
     default: return homeView();
   }
 }
@@ -685,6 +744,7 @@ function homeView(): Node[] {
   const greeting = hour < 5 ? 'Late night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const quick = [
     ...playlists.slice(0, 6).map(p => ({name: p.name, art: null as string | null, open: () => openView({name: 'playlist', id: p.id})})),
+    {name: 'Radio', art: null, open: () => openView({name: 'radio'})},
     {name: 'Recently played', art: recent[0]?.art ?? null, open: () => openView({name: 'history'})},
     {name: `Wrapped ${new Date().getFullYear()}`, art: null, open: () => openView({name: 'year'})},
   ];
@@ -757,6 +817,66 @@ function searchView(): Node[] {
     !isLink && searchSpotify.albums.length ? albumCards(searchSpotify.albums, a => [a.year, a.artist].filter(Boolean).join(' · ')) : null,
     searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist || 'Unknown artist', art: hit.art, ctx: 'search' as const, length: clockSeconds(hit.duration)})), {colTitle: ''})) : null,
     !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a link to add or import it: YouTube, Spotify, SoundCloud, Bandcamp, Mixcloud, Vimeo, an audio file, or a file posted in Discord.') : null)];
+}
+
+async function loadRadio() {
+  radioLoading = true;
+  renderAll();
+  const wanted = JSON.stringify([radioQuery, radioGenre]);
+  try {
+    const found = await api<typeof radio>(g(`/api/radio?q=${encodeURIComponent(radioQuery)}&genre=${encodeURIComponent(radioGenre)}`));
+    if (wanted !== JSON.stringify([radioQuery, radioGenre])) {
+      return; // Someone picked another genre meanwhile.
+    }
+
+    radio = found;
+  } catch (error: unknown) {
+    toast(`🚫 ${(error as Error).message}`);
+  }
+
+  radioLoading = false;
+  renderAll();
+}
+
+function radioView(): Node[] {
+  const input = el('input', {type: 'search', placeholder: 'Find a station by name', 'aria-label': 'Find a station', value: radioQuery}) as HTMLInputElement;
+  const form = el('form', {class: 'topbar', role: 'search', onsubmit: (event: Event) => {
+    event.preventDefault();
+    radioQuery = input.value.trim();
+    radioGenre = '';
+    void loadRadio();
+  }}, input, el('button', {class: 'pill on', type: 'submit', disabled: radioLoading}, radioLoading ? 'Looking…' : 'Search'));
+  const chip = (label: string, value: string) => el('button', {class: `pill${!radioQuery && radioGenre === value ? ' on' : ''}`, onclick: () => {
+    radioQuery = '';
+    radioGenre = value;
+    void loadRadio();
+  }}, label);
+
+  return [form, el('div', {class: 'section'},
+    el('h2', {style: 'font-size:28px'}, 'Radio'),
+    el('div', {class: 'chips'}, chip('Popular', ''), ...radio.genres.map(genre => chip(genre, genre))),
+    el('h2', {}, radioQuery ? `Stations matching “${radioQuery}”` : radioGenre || 'Popular stations'),
+    radio.stations.length ? el('div', {class: 'cards'}, ...radio.stations.map(station => el('button', {
+      class: 'card', title: `${station.name}: click to play · right-click for more`,
+      onclick: async () => act({action: 'playNow', query: station.query}),
+      oncontextmenu: (event: MouseEvent) => {
+        event.preventDefault();
+        showMenu(songMenu({query: station.query, title: station.name, artist: 'Radio', art: station.art, ctx: 'search', live: true}), event.clientX, event.clientY, station.name);
+      },
+    }, stationLogo(station), el('b', {}, station.name), el('span', {class: 'muted'}, [station.country, station.tags[0]].filter(Boolean).join(' · ') || 'Internet radio'))))
+      : el('p', {class: 'empty'}, radioLoading ? 'Looking for stations…' : 'No stations found. Try another name or genre.'),
+    el('p', {class: 'credit'}, 'Stations from radio-browser.info'))];
+}
+
+function stationLogo(station: Station) {
+  const blank = () => el('div', {class: 'cover logo', style: `background:${tileColor(station.name)}`}, station.name.slice(0, 1).toUpperCase());
+  if (!station.art) {
+    return blank();
+  }
+
+  const logo = el('img', {class: 'cover logo', src: station.art, alt: '', loading: 'lazy'});
+  logo.addEventListener('error', () => logo.replaceWith(blank()));
+  return logo;
 }
 
 function playlistView(): Node[] {
@@ -1098,7 +1218,8 @@ function renderSide(): Child[] {
     el('div', {class: 'nav-row'},
       el('button', {class: `pill${view.name === 'home' ? ' on' : ''}`, onclick: () => openView({name: 'home'})}, svg('home', 16), 'Home'),
       el('button', {class: `pill${view.name === 'search' ? ' on' : ''}`, onclick: () => openView({name: 'search'})}, svg('search', 16), 'Search'),
-      el('button', {class: `pill${view.name === 'year' ? ' on' : ''}`, onclick: () => openView({name: 'year'})}, 'Wrapped')),
+      el('button', {class: `pill${view.name === 'year' ? ' on' : ''}`, onclick: () => openView({name: 'year'})}, 'Wrapped'),
+      el('button', {class: `pill${view.name === 'radio' ? ' on' : ''}`, onclick: () => openView({name: 'radio'})}, svg('radio', 16), 'Radio')),
     otherGuilds.length > 1 ? el('select', {class: 'side-search', 'aria-label': 'Server', onchange: (e: Event) => {
       try {
         window.localStorage.setItem('guild', (e.target as HTMLSelectElement).value);
@@ -1187,6 +1308,7 @@ function renderBar(): Node[] {
         iconButton('loop', s?.loop === 'song' ? 'Looping this song' : s?.loop === 'queue' ? 'Looping the queue' : 'Loop is off', () => act({action: 'loop', mode: loopNext}), {disabled: !can, on: s?.loop !== 'off'})),
       el('div', {class: 'seek'}, el('span', {id: 'elapsed'}, '0:00'), seek, el('span', {}, current ? (current.isLive ? 'LIVE' : time(current.length)) : '0:00'))),
     el('div', {class: 'bar-right'},
+      iconButton('sliders', s?.effectsLabel ? `Sound: ${s.effectsLabel}` : 'Sound and modes', soundDialog, {on: Boolean(s?.effectsLabel) || Boolean(s?.autoplay) || Boolean(s?.stay)}),
       iconButton('lyrics', 'Lyrics', () => openView(view.name === 'lyrics' ? {name: 'home'} : {name: 'lyrics'}), {on: view.name === 'lyrics', disabled: !current}),
       iconButton('queue', 'Queue', () => openView(view.name === 'queue' ? {name: 'home'} : {name: 'queue'}), {on: view.name === 'queue'}),
       el('span', {class: 'icon', 'aria-hidden': 'true'}, svg('volume')), volume),
@@ -1233,6 +1355,7 @@ function renderFullPlayer(): Node[] {
       el('button', {class: 'bar-play', style: 'width:64px;height:64px', 'aria-label': current.paused ? 'Play' : 'Pause', disabled: !can, onclick: async () => act({action: current.paused ? 'resume' : 'pause'}, {quiet: true})}, svg(current.paused ? 'play' : 'pause', 24, true)),
       iconButton('next', 'Skip (counts as your vote)', () => act({action: 'voteskip'}), {fill: true, disabled: !can})),
     el('button', {class: 'pill outline', style: 'align-self:center', disabled: !can, onclick: async () => act({action: 'voteskip'})}, `Vote skip${state?.vote && state.vote.votes > 0 ? ` ${state.vote.votes}/${state.vote.needed}` : ''}`),
+    el('button', {class: 'pill outline', style: 'align-self:center', onclick: soundDialog}, svg('sliders', 16), state?.effectsLabel ? state.effectsLabel : 'Sound and modes'),
     card,
   ];
 }
@@ -1251,11 +1374,11 @@ function renderAll() {
   applyAccent(state.current?.art ?? null);
   regions.app.classList.toggle('show-library', mobileLibrary);
   const s = state;
-  const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), qs: s.queueSize, loop: s.loop, vol: s.volume, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
+  const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), qs: s.queueSize, loop: s.loop, vol: s.volume, fx: s.effectsLabel, eq: s.effects, auto: s.autoplay, stay: s.stay, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
   replaceIfChanged('side', regions.side, JSON.stringify([libTab, libFilter, playlists, artists.map(a => a.name + a.plays), sessions.map(x => x.id), recent.map(r => r.key), view]), renderSide);
   // Pages that show live data rebuild when it changes; the rest only when their own data does.
   const live = ['home', 'queue', 'lyrics'].includes(view.name) ? dynamic : JSON.stringify([s.currentKey, s.me.inBotChannel]);
-  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
+  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, radio.stations.map(x => x.query), radio.genres.length, radioQuery, radioGenre, radioLoading, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
   replaceIfChanged('right', regions.right, dynamic, renderRight);
   replaceIfChanged('bar', regions.bar, JSON.stringify([dynamic, view.name]), renderBar);
   replaceIfChanged('tabbar', regions.tabbar, JSON.stringify([view.name, mobileLibrary]), renderTabbar);
@@ -1317,7 +1440,7 @@ function applyAccent(art: string | null) {
 
 function tick() {
   const current = state?.current;
-  const position = current ? (current.paused ? current.position : current.position + ((Date.now() - stateAt) / 1000)) : 0;
+  const position = current ? (current.paused ? current.position : current.position + (((Date.now() - stateAt) / 1000) * current.rate)) : 0;
   const shown = current ? Math.min(position, current.length || position) : 0;
   for (const id of ['elapsed', 'elapsed-full']) {
     const label = document.getElementById(id);

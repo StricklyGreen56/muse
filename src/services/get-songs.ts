@@ -4,6 +4,7 @@ import {SongMetadata, QueuedPlaylist, MediaSource} from './player.js';
 import {TYPES} from '../types.js';
 import ffmpeg from 'fluent-ffmpeg';
 import YoutubeAPI from './youtube-api.js';
+import {isRadioQuery, stationSong} from './radio-browser.js';
 import SpotifyAPI, {SpotifyTrack} from './spotify-api.js';
 import {URL} from 'node:url';
 import {getWebMetadata, YtDlpMediaUnavailableError} from '../utils/yt-dlp.js';
@@ -67,6 +68,10 @@ export default class {
       url = new URL(query);
     } catch (_: unknown) {
       url = undefined;
+    }
+
+    if (isRadioQuery(query)) {
+      return [[await stationSong(query)], ''];
     }
 
     const supportedProtocols = ['http:', 'https:', 'spotify:'];

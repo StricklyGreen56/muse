@@ -18,6 +18,12 @@ import {resolvePositions} from '../commands/remove.js';
 import {memberName, warmNames} from '../utils/member-names.js';
 import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, renamePlaylist, requirePlaylist, songFromQueue} from '../utils/playlists.js';
 import shuffle from 'array-shuffle';
+import {findStations, isRadioQuery, RADIO_GENRES, stationLogos} from '../services/radio-browser.js';
+import {describeEffects} from '../utils/audio-effects.js';
+import {assertPublicUrl} from '../utils/public-url.js';
+import {getGuildSettings} from '../utils/get-guild-settings.js';
+import {getMemberVoiceChannel} from '../utils/channels.js';
+import {setAutoplay, setStayInVoice} from '../utils/voice-settings.js';
 
 interface VoteSkipLike {
   vote(guild: Guild, userId: string): Promise<string>;
@@ -64,7 +70,7 @@ export const isAllowedImage = (raw: string) => {
  * Image URLs shown in the page go through /img so they also load inside a Discord Activity.
  * Artwork from a site /img won't fetch is left out, so the page shows its placeholder.
  */
-export const proxiedImage = (url?: string | null) => (url && isAllowedImage(url) ? `/img?u=${encodeURIComponent(url)}` : null);
+export const proxiedImage = (url?: string | null) => (url && (isAllowedImage(url) || stationLogos.has(url)) ? `/img?u=${encodeURIComponent(url)}` : null);
 
 /** Turns a /img?u=... address from the page back into the original image URL, if it's one we'd show. */
 const unproxiedImage = (art: unknown) => {
@@ -384,6 +390,12 @@ export default class Dashboard {
       };
     }
 
+    if (route === 'GET /api/radio') {
+      const genre = url.searchParams.get('genre') ?? '';
+      const stations = await findStations({name: (url.searchParams.get('q') ?? '').slice(0, 100), genre: RADIO_GENRES.includes(genre) ? genre : '', limit: 60});
+      return {body: {genres: RADIO_GENRES, stations: stations.map(({query, name, country, tags, bitrate, logo}) => ({query, name, country, tags, bitrate, art: proxiedImage(logo)}))}};
+    }
+
     if (route === 'GET /api/playlists') {
       const playlists = await listPlaylists(guild.id);
       await warmNames(guild, playlists.map(playlist => playlist.createdBy));
@@ -446,6 +458,7 @@ export default class Dashboard {
     await warmNames(guild, [current?.requestedBy ?? '', ...player.getQueue().slice(0, 100).map(song => song.requestedBy), ...listeners.map(m => m.id)]);
     const name = (id: string) => memberName(guild, id);
     const vote = this.voteSkip?.status(guild);
+    const settings = await getGuildSettings(guild.id);
 
     return {
       guild: {id: guild.id, name: guild.name},
@@ -467,6 +480,7 @@ export default class Dashboard {
         position: player.getPosition(),
         paused: player.status === STATUS.PAUSED,
         isLive: current.isLive,
+        rate: player.playbackRate,
         requestedBy: {id: current.requestedBy, name: name(current.requestedBy)},
       } : null,
       vote: vote && current ? {votes: vote.votes, needed: vote.needed, mine: vote.voters.includes(member.id)} : null,
@@ -482,6 +496,10 @@ export default class Dashboard {
       })),
       queueSize: player.queueSize(),
       volume: player.getVolume(),
+      effects: player.effects,
+      effectsLabel: describeEffects(player.effects),
+      autoplay: settings.autoplay,
+      stay: settings.stayInVoice,
       loop: player.loopCurrentSong ? 'song' : player.loopCurrentQueue ? 'queue' : 'off',
       canGoBack: player.canGoBack(),
       currentKey: current ? `${current.source}|${current.url}|${current.offset}` : null,
@@ -598,6 +616,21 @@ export default class Dashboard {
         return mode === 'song' ? 'Looping this song' : mode === 'queue' ? 'Looping the queue' : 'Loop off';
       }
 
+      case 'effects': {
+        requireListener();
+        await player.setEffects(body.effects && typeof body.effects === 'object' ? body.effects as Record<string, unknown> : {});
+        return `Sound: ${describeEffects(player.effects) || 'normal'}`;
+      }
+
+      case 'autoplay':
+        requireListener();
+        return setAutoplay(player, body.on === true);
+      case 'stay':
+        if (botChannelId) {
+          requireListener();
+        }
+
+        return setStayInVoice(player, body.on === true, getMemberVoiceChannel(member)?.[0]);
       case 'swap': {
         requireListener();
         const query = String(body.query ?? '');
@@ -710,7 +743,7 @@ export default class Dashboard {
         const playlist = await requirePlaylist(guild.id, String(body.id ?? ''));
         const raw = Array.isArray(body.songs) ? body.songs.slice(0, 300) as Array<Record<string, unknown>> : [];
         const songs = raw
-          .filter(song => typeof song.query === 'string' && /^https?:\/\//.test(song.query))
+          .filter(song => typeof song.query === 'string' && (/^https?:\/\//.test(song.query) || isRadioQuery(song.query)))
           .map(song => ({
             title: String(song.title ?? 'Untitled').slice(0, 300),
             artist: String(song.artist ?? '').slice(0, 200),
@@ -895,20 +928,39 @@ export default class Dashboard {
   }
 
   private async serveImage(response: ServerResponse, raw: string) {
-    if (!isAllowedImage(raw)) {
-      throw new HttpError(400, 'image not allowed');
+    // Station logos come from anywhere, so they get stricter checks than the known image sites.
+    const isLogo = !isAllowedImage(raw);
+    if (isLogo) {
+      if (!stationLogos.has(raw)) {
+        throw new HttpError(400, 'image not allowed');
+      }
+
+      await assertPublicUrl(new URL(raw)).catch(() => {
+        throw new HttpError(404, 'image not found');
+      });
     }
 
-    const result = await fetch(raw, {redirect: 'error'});
+    const result = await fetch(raw, {redirect: 'error', signal: AbortSignal.timeout(10_000)}).catch(() => {
+      throw new HttpError(404, 'image not found');
+    });
     const type = result.headers.get('content-type') ?? '';
-    if (!result.ok || !type.startsWith('image/')) {
+    // An SVG can carry scripts, which would run as part of this site.
+    if (!result.ok || !result.body || !(isLogo ? /^image\/(png|jpe?g|gif|webp|avif|x-icon|vnd\.microsoft\.icon)\b/i : /^image\//).test(type)) {
       throw new HttpError(404, 'image not found');
     }
 
-    const body = Buffer.from(await result.arrayBuffer());
-    if (body.length > 5_000_000) {
-      throw new HttpError(413, 'image too large');
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of result.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.length;
+      if (size > 5_000_000) {
+        throw new HttpError(413, 'image too large');
+      }
+
+      chunks.push(chunk);
     }
+
+    const body = Buffer.concat(chunks);
 
     response.writeHead(200, {'Content-Type': type, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff'});
     response.end(body);

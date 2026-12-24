@@ -163,6 +163,7 @@ const makeFfmpegCommand = ({deferProcessResult = false, emptyOutput = false, han
   const handlers = new Map<string, (...args: unknown[]) => void>();
   const command = {
     audioCodec: vi.fn(() => command),
+    outputOptions: vi.fn(() => command),
     inputOptions: vi.fn(() => command),
     kill: vi.fn(),
     noVideo: vi.fn(() => command),

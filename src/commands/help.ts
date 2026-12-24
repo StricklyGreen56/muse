@@ -24,6 +24,9 @@ export default class implements Command {
       '**No commands needed**',
       'A server manager can post `/panel` once: it has buttons for playing, the queue, history, Wrapped and more, and it stays at the bottom of the channel.',
       '',
+      '**Sound, radio and modes**',
+      '`/effects` has bass boost, nightcore, slowed, 8D, speed, EQ, autoplay and 24/7. `/radio` plays live stations.',
+      '',
       '**Playing a file**',
       'Right-click (or hold) a message with a song file or link, then **Apps** → **Play this**. `/playfile` uploads one from your device.',
       '',
@@ -41,10 +44,12 @@ export default class implements Command {
       'Set `delay:0` to never leave because the queue is empty. `/config set-leave-if-no-listeners` is a separate setting.',
     ].join('\n');
 
-    // The list keeps growing, so the guide goes in an embed (4096 chars) and the list in the message (2000).
+    // The list outgrew a message (2000 chars), so both parts are embeds (4096 each, 6000 together).
     await interaction.reply({
-      content: commandList.slice(0, 2000),
-      embeds: [new EmbedBuilder().setColor(0x1DB954).setTitle('How it works').setDescription(usage)],
+      embeds: [
+        new EmbedBuilder().setColor(0x1DB954).setTitle('Commands').setDescription(commandList.slice(0, 4096)),
+        new EmbedBuilder().setColor(0x1DB954).setTitle('How it works').setDescription(usage),
+      ],
       ephemeral: true,
     });
   }
