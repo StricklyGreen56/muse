@@ -90,7 +90,7 @@ const fixture = (count = 180, ended = true) => {
     refreshPlayingMessage: vi.fn(),
     setPlayingMessageUpdater: vi.fn((updater: () => Promise<void>) => { state.updater = updater; }),
   };
-  const manager = {getExisting: vi.fn(() => ended ? undefined : player)};
+  const manager = {all: vi.fn(() => ended ? [] : [player])};
   const store = {
     load: vi.fn(async (id: string, guild: string) => guild === 'guild' ? structuredClone(records.get(id) ?? null) : null),
     interruptOpenSessions: vi.fn(async () => [...pending].map(id => structuredClone(records.get(id)!))),

@@ -69,11 +69,10 @@ export default class AddQueryToQueue {
     interaction: ChatInputCommandInteraction | MessageComponentInteraction | MessageContextMenuCommandInteraction | ModalSubmitInteraction;
   }): Promise<void> {
     const guildId = interaction.guild!.id;
-    const player = this.playerManager.get(guildId);
+    const [targetVoiceChannel] = getMemberVoiceChannel(interaction.member as GuildMember) ?? getMostPopularVoiceChannel(interaction.guild!);
+    const player = this.playerManager.get(guildId, targetVoiceChannel.id);
     const currentQueueEntryId = player.getCurrentQueueEntryId();
     const wasPlayingSong = currentQueueEntryId !== null;
-
-    const [targetVoiceChannel] = getMemberVoiceChannel(interaction.member as GuildMember) ?? getMostPopularVoiceChannel(interaction.guild!);
 
     // Acknowledge before database work can exhaust Discord's response window.
     await interaction.deferReply({ephemeral: false});
@@ -212,7 +211,7 @@ export default class AddQueryToQueue {
       throw new Error('join a voice channel first');
     }
 
-    const player = this.playerManager.get(guild.id);
+    const player = this.playerManager.get(guild.id, voice[0].id);
     const {playlistLimit} = await getGuildSettings(guild.id);
     let newSongs: ResolvedSong[];
     if (queries && queries.length > 0) {

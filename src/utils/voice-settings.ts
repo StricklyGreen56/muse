@@ -38,6 +38,10 @@ export const setStayInVoice = async (player: Player, on: boolean, channel?: Voic
     return '24/7 mode is off: I\'ll leave when the music ends';
   }
 
+  if (!player.canStay) {
+    throw new Error('24/7 only works with the main bot, and it\'s busy in another voice channel');
+  }
+
   const channelId = player.voiceConnection?.joinConfig.channelId ?? channel?.id;
   if (!channelId) {
     throw new Error('join a voice channel first, so I know where to stay');

@@ -137,7 +137,7 @@ const installVoiceEventPlayer = () => {
     voiceConnection,
   };
 
-  mocks.containerGet.mockReturnValue({get: vi.fn(() => player)});
+  mocks.containerGet.mockReturnValue({all: vi.fn(() => [player])});
 
   return {player, queue, voiceConnection};
 };
@@ -254,7 +254,7 @@ describe('voice-state listener departure behavior', () => {
     player.voiceConnection = voiceConnection as never;
     player.add(current);
     player.add(upcoming);
-    mocks.containerGet.mockReturnValue({get: vi.fn(() => player)});
+    mocks.containerGet.mockReturnValue({all: vi.fn(() => [player])});
     const members = makeMembers(true, true);
     const oldState = makeVoiceEventState(VOICE_CHANNEL_ID, members);
     const newState = makeVoiceEventState(null, members);

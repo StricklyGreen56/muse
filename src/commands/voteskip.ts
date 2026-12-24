@@ -5,6 +5,7 @@ import Command from './index.js';
 import {TYPES} from '../types.js';
 import PlayerManager from '../managers/player.js';
 import {getSizeWithoutBots} from '../utils/channels.js';
+import type Player from '../services/player.js';
 import type {QueuedSong} from '../services/player-types.js';
 import {truncate} from '../utils/string.js';
 import {resolveName} from '../utils/member-names.js';
@@ -27,7 +28,7 @@ export default class implements Command {
 
   public readonly handledComponentPrefix = PREFIX;
 
-  private readonly votes = new Map<string, SkipVote>();
+  private readonly votes = new WeakMap<Player, SkipVote>();
 
   constructor(@inject(TYPES.Managers.Player) private readonly playerManager: PlayerManager) {}
 
@@ -45,7 +46,7 @@ export default class implements Command {
     const channelId = player.voiceConnection?.joinConfig.channelId;
     const channel = channelId ? guild.channels.cache.get(channelId) as VoiceChannel | undefined : undefined;
     const needed = votesNeeded(channel ? getSizeWithoutBots(channel) : 0);
-    const vote = this.votes.get(guild.id);
+    const vote = this.votes.get(player);
     const voters = vote && vote.song === player.getCurrent() ? [...vote.voters] : [];
     return {votes: voters.length, needed, voters};
   }
@@ -67,10 +68,10 @@ export default class implements Command {
     const title = `**${escapeMarkdown(truncate(current.title, 80))}**`;
     const name = escapeMarkdown(await resolveName(guild, userId));
 
-    let vote = this.votes.get(guild.id);
+    let vote = this.votes.get(player);
     if (vote?.song !== current) {
       vote = {song: current, voters: new Set()};
-      this.votes.set(guild.id, vote);
+      this.votes.set(player, vote);
     }
 
     // Skipping your own song needs no vote.
@@ -85,7 +86,7 @@ export default class implements Command {
       return `🗳️ ${name} voted to skip ${title}: **${vote.voters.size}/${needed}** votes. Hit Vote skip to agree.`;
     }
 
-    this.votes.delete(guild.id);
+    this.votes.delete(player);
     const reason = ownSong ? `${name} skipped their own song` : `the vote passed (${vote.voters.size}/${needed})`;
     try {
       await player.forward(1);

@@ -3,14 +3,17 @@ import {VoiceConnectionStatus} from '@discordjs/voice';
 import container from '../inversify.config.js';
 import {TYPES} from '../types.js';
 import PlayerManager from '../managers/player.js';
+import type Player from '../services/player.js';
 import {getSizeWithoutBots} from '../utils/channels.js';
 import {getGuildSettings} from '../utils/get-guild-settings.js';
 
 export default async (oldState: VoiceState, newState: VoiceState): Promise<void> => {
   const playerManager = container.get<PlayerManager>(TYPES.Managers.Player);
 
-  const player = playerManager.get(oldState.guild.id);
+  await Promise.all(playerManager.all(oldState.guild.id).map(async player => updatePlayer(player, oldState, newState)));
+};
 
+const updatePlayer = async (player: Player, oldState: VoiceState, newState: VoiceState): Promise<void> => {
   const {voiceConnection} = player;
   if (!voiceConnection || voiceConnection.state.status !== VoiceConnectionStatus.Ready) {
     return;
@@ -30,7 +33,7 @@ export default async (oldState: VoiceState, newState: VoiceState): Promise<void>
   }
 
   const voiceChannel = newState.guild.channels.cache.get(channelId) as VoiceChannel | undefined;
-  if (voiceChannel && stayInVoice) {
+  if (voiceChannel && stayInVoice && player.canStay) {
     await player.setRoomEmpty(getSizeWithoutBots(voiceChannel) === 0);
     return;
   }

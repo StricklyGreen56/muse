@@ -277,8 +277,7 @@ export default class SessionPlayer {
       return;
     }
 
-    const existingPlayer = this.playerManager.getExisting(interaction.guild.id);
-    await existingPlayer?.listeningSession?.flush();
+    await Promise.all(this.playerManager.all(interaction.guild.id).map(async player => player.listeningSession?.flush()));
     const session = await this.store.load(sessionId, interaction.guild.id);
     if (!session || !await this.canReadSession(interaction, session)) {
       await interaction.editReply('This listening session is not available in this channel.');
@@ -375,9 +374,10 @@ export default class SessionPlayer {
   }
 
   private currentPlayer(session: ListeningSessionRecord): Player | undefined {
-    const player = this.playerManager.getExisting(session.guildId);
-    const current = player?.listeningSession?.snapshot();
-    return current?.id === session.id && !current.endedAt ? player : undefined;
+    return this.playerManager.all(session.guildId).find(player => {
+      const current = player.listeningSession?.snapshot();
+      return current?.id === session.id && !current.endedAt;
+    });
   }
 
   private async capturedSession(player: Player, sessionId: string): Promise<ListeningSessionRecord> {

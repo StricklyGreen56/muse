@@ -18,7 +18,8 @@ import {Routes} from 'discord-api-types/v10';
 import registerCommandsOnGuild from './utils/register-commands-on-guild.js';
 import {commandDefinitions} from './utils/command-definitions.js';
 import {BOT_INVITE_PERMISSIONS} from './utils/constants.js';
-import type PlayerManager from './managers/player.js';
+import PlayerManager, {asListener} from './managers/player.js';
+import {extraTokens, startExtraBots} from './services/extra-bots.js';
 import type SessionPlayer from './services/session-player.js';
 import {SESSION_BUTTON_PREFIX} from './utils/build-session-message.js';
 
@@ -120,8 +121,13 @@ export default class {
     this.commandsByName.get('help')?.setCommands?.([...this.commandsByName.values()]);
 
     // Register event handlers
-    // eslint-disable-next-line complexity
-    this.client.on('interactionCreate', async interaction => {
+    // With more than one bot, the player depends on who is asking and from where.
+    this.client.on('interactionCreate', async interaction => asListener({
+      guildId: interaction.guildId ?? '',
+      channelId: interaction.guild?.voiceStates?.cache.get(interaction.user?.id)?.channelId,
+      messageId: 'message' in interaction ? interaction.message?.id : undefined,
+      // eslint-disable-next-line complexity
+    }, async () => {
       try {
         if (interaction.isCommand()) {
           const messageMenu = isMessageMenu(interaction);
@@ -213,7 +219,7 @@ export default class {
           }
         } catch {}
       }
-    });
+    }));
 
     const spinner = ora('📡 connecting to Discord...').start();
 
@@ -292,5 +298,8 @@ export default class {
     // Discord reuses login presence when a reconnect requires a new Identify.
     this.client.options.presence = presence;
     await this.client.login();
+    if (extraTokens().length > 0) {
+      await startExtraBots(container.get<PlayerManager>(TYPES.Managers.Player));
+    }
   }
 }

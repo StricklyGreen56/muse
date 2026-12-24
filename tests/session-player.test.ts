@@ -56,7 +56,7 @@ const fixture = () => {
     refreshPlayingMessage: vi.fn(),
     setPlayingMessageUpdater: vi.fn((updater: () => Promise<void>) => { state.updater = updater; }),
   };
-  const manager = {getExisting: vi.fn(() => player)};
+  const manager = {all: vi.fn(() => [player])};
   const store = {
     load: vi.fn(async (sessionId: string, guildId: string) => guildId === 'guild' ? records.get(sessionId) ?? null : null),
     interruptOpenSessions: vi.fn().mockResolvedValue([]),
@@ -581,7 +581,7 @@ describe('session buttons and durable history', () => {
   it('keeps history working without an in-memory player after restart', async () => {
     const f = fixture();
     Object.assign(f.state.record, {channelId: 'channel', messageId: 'message', endedAt: new Date(), endReason: 'interrupted'});
-    f.manager.getExisting.mockReturnValue(undefined as never);
+    f.manager.all.mockReturnValue([]);
     const history = f.interaction('history');
     await f.service.handleButton(history as never);
     expect(history.editReply.mock.calls[0][0].embeds[0].data.description).toContain('First song');
@@ -822,7 +822,7 @@ describe('session buttons and durable history', () => {
     expect(f.records.get(id)!.entries).toHaveLength(trackCount);
     expect(f.store.markRecovered).toHaveBeenCalledWith(id);
     expect(f.store.markRecovered).toHaveBeenCalledAfter(f.store.save);
-    f.manager.getExisting.mockReturnValue(undefined as never);
+    f.manager.all.mockReturnValue([]);
     const history = f.interaction('history');
     await f.service.handleButton(history as never);
     expect(history.editReply.mock.calls[0][0].embeds[0].data.title).toBe('Session history');

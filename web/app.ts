@@ -17,6 +17,7 @@ interface State {
   volume: number;
   effects: {preset: string; speed: number; bass: number; mid: number; treble: number};
   effectsLabel: string;
+  elsewhere: Array<{channel: string; title: string}>;
   autoplay: boolean;
   stay: boolean;
   loop: 'off' | 'song' | 'queue';
@@ -764,7 +765,10 @@ function queueView(): Node[] {
     row ? trackList([row], {numbered: false, colTitle: 'Requested by'}) : el('p', {class: 'empty'}, 'Nothing playing.'),
     el('div', {style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap'}, el('h2', {}, `Up next · ${plural(state?.queueSize ?? 0, 'song')}`),
       state?.queueSize ? el('button', {class: 'pill', onclick: () => newPlaylistDialog([], true)}, 'Save queue as playlist') : null),
-    queueRows().length ? trackList(queueRows(), {colTitle: 'Requested by'}) : el('p', {class: 'empty'}, 'The queue is empty. Add songs from search, history or a playlist.'))];
+    queueRows().length ? trackList(queueRows(), {colTitle: 'Requested by'}) : el('p', {class: 'empty'}, 'The queue is empty. Add songs from search, history or a playlist.'),
+    state?.elsewhere.length ? el('h2', {}, 'Playing in other channels') : null,
+    ...(state?.elsewhere ?? []).map(other => el('p', {class: 'muted', style: 'margin:0'}, `${other.channel}: ${other.title}`)),
+    state?.elsewhere.length ? el('p', {class: 'credit'}, 'Join a voice channel to see and control the music there.') : null)];
 }
 
 function searchView(): Node[] {
@@ -1374,7 +1378,7 @@ function renderAll() {
   applyAccent(state.current?.art ?? null);
   regions.app.classList.toggle('show-library', mobileLibrary);
   const s = state;
-  const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), qs: s.queueSize, loop: s.loop, vol: s.volume, fx: s.effectsLabel, eq: s.effects, auto: s.autoplay, stay: s.stay, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
+  const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), else: s.elsewhere, qs: s.queueSize, loop: s.loop, vol: s.volume, fx: s.effectsLabel, eq: s.effects, auto: s.autoplay, stay: s.stay, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
   replaceIfChanged('side', regions.side, JSON.stringify([libTab, libFilter, playlists, artists.map(a => a.name + a.plays), sessions.map(x => x.id), recent.map(r => r.key), view]), renderSide);
   // Pages that show live data rebuild when it changes; the rest only when their own data does.
   const live = ['home', 'queue', 'lyrics'].includes(view.name) ? dynamic : JSON.stringify([s.currentKey, s.me.inBotChannel]);

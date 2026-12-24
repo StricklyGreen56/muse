@@ -61,10 +61,11 @@ const getPlayerUI = (player: Player) => {
   const elapsedTime = song.isLive ? 'live' : `${prettyTime(position)}/${prettyTime(song.length)}`;
   const loop = player.loopCurrentSong ? '🔂' : player.loopCurrentQueue ? '🔁' : '';
   const vol: string = typeof player.getVolume() === 'number' ? `${player.getVolume()!}%` : '';
-  const effects = describeEffects(player.effects);
+  // With two bots there can be two cards in one text channel, so say which room each is for.
+  const extras = [player.channelLabel, describeEffects(player.effects)].filter(Boolean).join(' · ');
   // Keep the slider outside inline code so Discord renders its emoji and rail
   // graphically, matching the original Muse playback UI.
-  return `${button} ${progressBar} \`[${elapsedTime}]\`🔉 ${vol} ${loop}${effects ? `\n${effects}` : ''}`;
+  return `${button} ${progressBar} \`[${elapsedTime}]\`🔉 ${vol} ${loop}${extras ? `\n${extras}` : ''}`;
 };
 
 export const buildPlayingMessageEmbed = (player: Player): EmbedBuilder => {

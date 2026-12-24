@@ -4,7 +4,7 @@ import {readFile, writeFile, rename, mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Client, Guild, GuildMember, VoiceChannel} from 'discord.js';
-import PlayerManager from '../managers/player.js';
+import PlayerManager, {asListener} from '../managers/player.js';
 import AddQueryToQueue from '../services/add-query-to-queue.js';
 import {MediaSource, STATUS} from '../services/player-types.js';
 import type {QueuedSong, SongMetadata} from '../services/player-types.js';
@@ -23,6 +23,7 @@ import {describeEffects} from '../utils/audio-effects.js';
 import {assertPublicUrl} from '../utils/public-url.js';
 import {getGuildSettings} from '../utils/get-guild-settings.js';
 import {getMemberVoiceChannel} from '../utils/channels.js';
+
 import {setAutoplay, setStayInVoice} from '../utils/voice-settings.js';
 
 interface VoteSkipLike {
@@ -214,6 +215,12 @@ export default class Dashboard {
     const guildId = url.searchParams.get('guild') ?? '';
     const {guild, member} = await this.guildFor(guildId, session.userId);
 
+    return asListener({guildId: guild.id, channelId: member.voice?.channelId}, async () => this.guildApi(request, url, guild, member));
+  }
+
+  // eslint-disable-next-line complexity
+  private async guildApi(request: IncomingMessage, url: URL, guild: Guild, member: GuildMember): Promise<{body: unknown; headers?: Record<string, string>}> {
+    const route = `${request.method ?? 'GET'} ${url.pathname}`;
     if (route === 'GET /api/state') {
       return {body: await this.state(guild, member)};
     }
@@ -495,6 +502,11 @@ export default class Dashboard {
         requestedBy: {id: song.requestedBy, name: name(song.requestedBy)},
       })),
       queueSize: player.queueSize(),
+      // Music in other voice channels, when a second bot is set up.
+      elsewhere: this.playerManager.all(guild.id).filter(other => other !== player && other.getCurrent() && other.channelId).map(other => ({
+        channel: guild.channels.cache.get(other.channelId!)?.name ?? 'another channel',
+        title: other.getCurrent()!.title,
+      })),
       volume: player.getVolume(),
       effects: player.effects,
       effectsLabel: describeEffects(player.effects),

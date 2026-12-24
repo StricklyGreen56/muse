@@ -131,6 +131,8 @@ type PlayingMessageState = {
 export interface PlayerOptions {
   /** Picks the next song from what has played, for autoplay. */
   findSimilarSong?: (played: SongMetadata[]) => Promise<SongMetadata | null>;
+  /** Whether the card should name its voice channel. */
+  showChannel?: () => boolean;
   /** Joins voice as another bot account instead of the main one. */
   voice?: {group: string; adapterFor: (guildId: string) => DiscordGatewayAdapterCreator | undefined};
 }
@@ -195,6 +197,20 @@ export default class {
       queueEntryVersion: this.getCurrentQueueEntryId(),
       currentConnection: this.voiceConnection,
     }));
+  }
+
+  /** The voice channel this player is in or joining. */
+  get channelId(): string | undefined {
+    return this.voiceConnection?.joinConfig.channelId ?? this.pendingConnection?.channelId;
+  }
+
+  get channelLabel(): string {
+    return this.options.showChannel?.() && this.currentChannel ? `🔈 ${this.currentChannel.name}` : '';
+  }
+
+  /** Only the main bot does 24/7. A helper bot leaves when it's done, so it's free for another channel. */
+  get canStay(): boolean {
+    return !this.options.voice;
   }
 
   async connect(channel: VoiceChannel): Promise<void> {
@@ -1622,7 +1638,7 @@ export default class {
     }
 
     const {secondsToWaitAfterQueueEmpties} = settings;
-    if (secondsToWaitAfterQueueEmpties !== 0 && !settings.stayInVoice) {
+    if (secondsToWaitAfterQueueEmpties !== 0 && !(settings.stayInVoice && this.canStay)) {
       this.disconnectTimer = setTimeout(() => {
         // Make sure we are not accidentally playing
         // when disconnecting

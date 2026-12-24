@@ -108,7 +108,7 @@ beforeAll(async () => {
   }) as typeof fetch;
 
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dash-'));
-  const dashboard = new Dashboard(client as never, {get: () => player} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], ''], spotify: catalog as never});
+  const dashboard = new Dashboard(client as never, {get: () => player, all: () => [player]} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], ''], spotify: catalog as never});
   // static files live next to the compiled server; point at a temp copy
   const webRoot = path.join(dataDir, 'web');
   mkdirSync(webRoot);
