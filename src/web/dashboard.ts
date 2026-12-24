@@ -21,6 +21,8 @@ import shuffle from 'array-shuffle';
 import {extraBots, inviteLink} from '../services/extra-bots.js';
 import {ytDlpVersion} from '../services/health.js';
 import {recentProblems} from '../services/problems.js';
+import {aiMixReady} from '../services/ai-mix-ready.js';
+import {createMix, type Mix} from '../services/ai-mix.js';
 import {findStations, isRadioQuery, RADIO_GENRES, stationLogos} from '../services/radio-browser.js';
 import {describeEffects} from '../utils/audio-effects.js';
 import {assertPublicUrl} from '../utils/public-url.js';
@@ -48,6 +50,7 @@ class HttpError extends Error {
 }
 
 const SESSION_DAYS = 30;
+const PARTY_EMOJI = ['🔥', '❤️', '😂', '🕺', '😭', '👏', '💀', '🙌'];
 const IMAGE_HOSTS = [/^i\d?\.ytimg\.com$/, /^cdn\.discordapp\.com$/, /^media\.discordapp\.net$/, /^i\.scdn\.co$/, /\.sndcdn\.com$/, /^lh3\.googleusercontent\.com$/, /^yt3\.ggpht\.com$/, /^f\d\.bcbits\.com$/, /^thumbnailer\.mixcloud\.com$/, /^i\.vimeocdn\.com$/];
 const STATIC_FILES: Record<string, string> = {
   '/': 'index.html',
@@ -98,6 +101,10 @@ export default class Dashboard {
   private readonly sessions = new Map<string, Session>();
   private readonly loginStates = new Map<string, number>();
   // Latest background playlist import per person, shown on their page.
+  private readonly mixes = new Map<string, {id: number; running: boolean; message: string; prompt: string; mix: Mix | null}>();
+  // Listening-party reactions, per voice channel, kept for a few seconds.
+  private readonly reactions = new Map<string, Array<{id: number; userId: string; name: string; emoji: string; at: number}>>();
+  private nextReactionId = 1;
   private readonly imports = new Map<string, {id: number; running: boolean; message: string}>();
   private readonly sessionFile: string;
   private readonly webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
@@ -407,6 +414,16 @@ export default class Dashboard {
       };
     }
 
+    if (route === 'GET /api/mix') {
+      const job = this.mixes.get(`${guild.id}:${member.id}`);
+      return {body: job ? {...job, mix: job.mix && {...job.mix, songs: job.mix.songs.map(({title, artist, query, length, thumbnail}) => ({title, artist, query, length, art: proxiedImage(thumbnail)}))}} : null};
+    }
+
+    if (route === 'GET /api/reactions') {
+      const channelId = member.voice?.channelId;
+      return {body: channelId ? this.recentReactions(channelId).map(({id, name, emoji}) => ({id, name, emoji})) : []};
+    }
+
     if (route === 'GET /api/status') {
       return {body: await this.status(guild, member)};
     }
@@ -468,6 +485,10 @@ export default class Dashboard {
       by: memberName(guild, song.lastRequestedBy),
       art: historyArt(song),
     };
+  }
+
+  private recentReactions(channelId: string) {
+    return (this.reactions.get(channelId) ?? []).filter(reaction => Date.now() - reaction.at < 6000);
   }
 
   private async status(guild: Guild, member: GuildMember) {
@@ -550,6 +571,7 @@ export default class Dashboard {
       loop: player.loopCurrentSong ? 'song' : player.loopCurrentQueue ? 'queue' : 'off',
       canGoBack: player.canGoBack(),
       currentKey: current ? `${current.source}|${current.url}|${current.offset}` : null,
+      aiMix: aiMixReady(),
       importStatus: this.imports.get(`${guild.id}:${member.id}`) ?? null,
     };
   }
@@ -661,6 +683,42 @@ export default class Dashboard {
         player.loopCurrentQueue = mode === 'queue';
         player.refreshPlayingMessage();
         return mode === 'song' ? 'Looping this song' : mode === 'queue' ? 'Looping the queue' : 'Loop off';
+      }
+
+      case 'mix': {
+        const key = `${guild.id}:${member.id}`;
+        if (this.mixes.get(key)?.running) {
+          throw new Error('your last mix is still being made, give it a minute');
+        }
+
+        const prompt = String(body.prompt ?? '').trim().slice(0, 300);
+        const job = {id: Date.now(), running: true, message: 'Picking songs…', prompt, mix: null as Mix | null};
+        this.mixes.set(key, job);
+        // Takes up to a minute, so the page checks back for it.
+        void createMix({guildId: guild.id, prompt, catalog: this.options.spotify, onProgress(message) {
+          job.message = message;
+        }}).then(mix => {
+          Object.assign(job, {running: false, message: '', mix});
+        }, (error: unknown) => {
+          Object.assign(job, {running: false, message: error instanceof Error ? error.message : 'something went wrong'});
+        });
+        return 'Making your mix…';
+      }
+
+      case 'react': {
+        requireListener();
+        const emoji = String(body.emoji ?? '');
+        if (!PARTY_EMOJI.includes(emoji)) {
+          throw new Error('pick one of the reactions');
+        }
+
+        const recent = this.recentReactions(botChannelId!);
+        if (recent.filter(reaction => reaction.userId === member.id && Date.now() - reaction.at < 1000).length < 5) {
+          recent.push({id: this.nextReactionId++, userId: member.id, name: memberName(guild, member.id), emoji, at: Date.now()});
+          this.reactions.set(botChannelId!, recent.slice(-60));
+        }
+
+        return '';
       }
 
       case 'effects': {

@@ -171,6 +171,7 @@ describe('classic live player', () => {
       ['Previous', '−10s', status === STATUS.PAUSED ? 'Resume' : 'Pause', '+10s', 'Next'],
       ['View full queue', 'Shuffle', '🗑️ Remove songs', '📜 History', '📊 Stats'],
       ['🗳️ Vote skip', '🔁 Wrong version?', '➕ Save song', '🎛️ Sound', '📻 Radio'],
+      ['🎤 Lyrics'],
     ]);
     expectBoundedMessages(messages);
   });
@@ -227,7 +228,7 @@ describe('classic live player', () => {
     const controls = payload.components.flatMap(row => row.components);
     const control = (action: string) => controls.find(button => button.custom_id.includes(`:${action}:`))!;
 
-    expect(payload.components.map(row => row.components.length)).toEqual([5, 4, 5]);
+    expect(payload.components.map(row => row.components.length)).toEqual([5, 4, 5, 1]);
     expect(control('previous').disabled).toBe(true);
     expect(control('next').disabled).toBe(true);
     expect(control('backward').disabled).toBe(isLive);

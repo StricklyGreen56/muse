@@ -173,3 +173,22 @@ div.cover.logo{display:flex;align-items:center;justify-content:center;font-size:
 .status-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0;padding:8px 0;overflow-wrap:anywhere}
 .status-link{flex:none;padding:8px;text-align:left;font-size:12px;color:var(--muted)}
 .status-link:hover,.status-link.on{color:var(--text,#fff)}
+.party{display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,1.2fr);gap:32px;padding:32px;min-height:100%;align-items:start}
+.party-song{display:flex;flex-direction:column;gap:14px;position:sticky;top:32px}
+.party-art{width:100%;max-width:420px;aspect-ratio:1;object-fit:cover;border-radius:12px}
+.party-title{font-size:clamp(22px,3vw,34px);font-weight:800;line-height:1.15;overflow-wrap:anywhere}
+.party-people{display:flex;flex-wrap:wrap;gap:8px}
+.party-person{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.party-person img{width:26px;height:26px;border-radius:50%}
+.party-react{display:flex;flex-wrap:wrap;gap:6px}
+.party-react button{width:46px;height:46px;border-radius:50%;background:var(--raise);font-size:22px;line-height:1}
+.party-react button:hover{background:var(--hover)}
+.party-react button:active{transform:scale(1.2)}
+.party-lyrics{max-height:70vh;padding:24px}
+.party-lyrics .lyric{font-size:clamp(20px,2.4vw,28px);font-weight:800;margin:0 0 10px;cursor:pointer}
+.party-float{position:fixed;bottom:110px;z-index:60;pointer-events:none;display:flex;flex-direction:column;align-items:center;font-size:40px;animation:party-rise 3.2s ease-out forwards}
+.party-float small{font-size:12px;color:var(--muted)}
+@keyframes party-rise{0%{transform:translateY(0) scale(.6);opacity:0}12%{transform:translateY(-20px) scale(1);opacity:1}75%{opacity:1}100%{transform:translateY(-55vh);opacity:0}}
+@media (prefers-reduced-motion:reduce){.party-float{animation:none}}
+@media (max-width:900px){.party{grid-template-columns:1fr;padding:16px;gap:20px}.party-song{position:static;align-items:center;text-align:center}.party-people,.party-react{justify-content:center}.party-art{max-width:260px}}
+#mix-prompt{width:100%;box-sizing:border-box;padding:14px;border:0;border-radius:10px;background:var(--raise);color:inherit;font:inherit;resize:vertical}

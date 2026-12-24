@@ -296,6 +296,23 @@ describe('dashboard server', () => {
     pl.playlist.createdBy = 'u2';
   });
 
+  it('shares party reactions with the voice channel, only from people in it', async () => {
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'react', emoji: '🔥'}})).status).toBe(200);
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'react', emoji: '<b>'}})).status).toBe(400);
+    expect((await call('/api/reactions?guild=g1', {session})).json).toEqual([{id: 1, name: 'Green', emoji: '🔥'}]);
+    for (let i = 0; i < 8; i++) {
+      await call('/api/action?guild=g1', {session, body: {action: 'react', emoji: '👏'}});
+    }
+
+    expect((await call('/api/reactions?guild=g1', {session})).json.length).toBeLessThanOrEqual(6);
+  });
+
+  it('reports a mix that cannot be made', async () => {
+    expect((await call('/api/mix?guild=g1', {session})).json).toBeNull();
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'mix', prompt: 'x'}})).json.message).toBe('Making your mix…');
+    await vi.waitFor(async () => expect((await call('/api/mix?guild=g1', {session})).json).toMatchObject({running: false, message: expect.stringContaining('isn\'t set up')}));
+  });
+
   it('serves the status page to members, and a bare health check to anyone', async () => {
     Object.assign(client, {isReady: () => true, ws: {ping: 41.6}});
     Object.assign(members.get('u1')!, {permissions: {has: () => false}});

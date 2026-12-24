@@ -17,6 +17,7 @@ interface State {
   volume: number;
   effects: {preset: string; speed: number; bass: number; mid: number; treble: number};
   effectsLabel: string;
+  aiMix: boolean;
   elsewhere: Array<{channel: string; title: string}>;
   autoplay: boolean;
   stay: boolean;
@@ -32,6 +33,7 @@ interface Artist {name: string; plays: number; songs: number; art: string | null
 interface Session {id: string; startedAt: string; endedAt: string | null; songs: number; people: string[]; preview: string[]}
 interface SearchHit {query: string; title: string; artist: string; duration: string; art: string | null}
 interface Lyrics {key: string | null; found: boolean; synced: Array<{time: number; text: string}> | null; plain: string | null; instrumental: boolean}
+interface MixJob {id: number; running: boolean; message: string; prompt: string; mix: null | {name: string; missing: number; songs: Array<{title: string; artist: string; query: string; length: number; art: string | null}>}}
 interface Status {
   connected: boolean; ping: number; startedAt: string; memoryMb: number;
   ytDlp: {version: string | null; autoUpdate: boolean};
@@ -62,7 +64,7 @@ interface Row {
 }
 
 type View =
-  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'} | {name: 'status'}
+  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'} | {name: 'status'} | {name: 'party'} | {name: 'mix'}
   | {name: 'playlist'; id: string} | {name: 'artist'; id: string; sid?: string} | {name: 'session'; id: string} | {name: 'album'; id: string};
 
 // ---------- state ----------
@@ -89,6 +91,9 @@ let radio: {genres: string[]; stations: Station[]} = {genres: [], stations: []};
 let radioQuery = '';
 let radioGenre = '';
 let radioLoading = false;
+let mixJob: MixJob | null = null;
+let mixPrompt = '';
+let seenReaction = 0;
 let discTab: 'Album' | 'Single' | 'Compilation' = 'Album';
 let searching = false;
 let lyrics: Lyrics | null = null;
@@ -188,6 +193,8 @@ const ICON: Record<string, string> = {
   queue: 'M4 6h16M4 12h16M4 18h10M18 16v4l3-2z',
   volume: 'M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7',
   down: 'M6 9l6 6 6-6',
+  spark: 'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z',
+  party: 'M4 20l5-13 8 8zM14 4v2M19 9h2M17 6l2-2',
   sliders: 'M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4M16 4v4M8 10v4M14 16v4',
   radio: 'M4 9h16v11H4zM7 9l10-5M15 14.5h.01M7 13h4M7 16h4',
 };
@@ -505,8 +512,8 @@ const formDialog = (title: string, label: string, value: string, confirm: string
   input.select();
 };
 
-function newPlaylistDialog(songs: SongLike[] = [], fromQueue = false) {
-  formDialog(fromQueue ? 'Save the queue as a playlist' : 'New playlist', 'Playlist name', '', 'Create', async name => {
+function newPlaylistDialog(songs: SongLike[] = [], fromQueue = false, suggested = '') {
+  formDialog(fromQueue ? 'Save the queue as a playlist' : 'New playlist', 'Playlist name', suggested, 'Create', async name => {
     const ok = await act({action: 'plCreate', name, fromQueue});
     if (ok && songs.length > 0) {
       const wanted = name.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -690,6 +697,10 @@ async function openView(next: View, {keepScroll = false} = {}) {
       detail = await api<Wrapped>(g(`/api/wrapped${wrappedMine ? '?me=1' : ''}`));
     } else {
       detail = null;
+      if (next.name === 'mix') {
+        void watchMix();
+      }
+
       if (next.name === 'radio' && radio.genres.length === 0) {
         void loadRadio();
       }
@@ -735,6 +746,8 @@ function renderMain(): Node[] {
     case 'year': return yearView();
     case 'radio': return radioView();
     case 'status': return statusView();
+    case 'party': return partyView();
+    case 'mix': return mixView();
     default: return homeView();
   }
 }
@@ -831,6 +844,111 @@ function searchView(): Node[] {
     !isLink && searchSpotify.albums.length ? albumCards(searchSpotify.albums, a => [a.year, a.artist].filter(Boolean).join(' · ')) : null,
     searchHits.length ? el('div', {}, el('h2', {}, 'Songs'), trackList(searchHits.map(hit => ({query: hit.query, title: hit.title, artist: hit.artist || 'Unknown artist', art: hit.art, ctx: 'search' as const, length: clockSeconds(hit.duration)})), {colTitle: ''})) : null,
     !isLink && !searchHits.length && !searching ? el('p', {class: 'empty'}, 'Searches YouTube Music, then YouTube. Double-click a song to play it now, or right-click it for more. Paste a link to add or import it: YouTube, Spotify, SoundCloud, Bandcamp, Mixcloud, Vimeo, an audio file, or a file posted in Discord.') : null)];
+}
+
+const PARTY_EMOJI = ['🔥', '❤️', '😂', '🕺', '😭', '👏', '💀', '🙌'];
+
+/** Everyone in the voice channel sees the same song, lyrics and each other's reactions. */
+function partyView(): Node[] {
+  const current = state?.current;
+  if (!current) {
+    return [el('div', {class: 'section'}, el('h2', {style: 'font-size:28px'}, 'Listening party'), el('p', {class: 'empty'}, 'Nothing is playing. Start a song and get everyone in here.'))];
+  }
+
+  const can = Boolean(state?.me.inBotChannel);
+  const lyricsBox = el('div', {class: 'lyrics-card scroll party-lyrics'});
+  fillLyrics(lyricsBox, true);
+  return [el('div', {class: 'party'},
+    el('div', {class: 'party-song'},
+      img(current.art, 'party-art'),
+      el('div', {class: 'party-title'}, current.title),
+      el('div', {class: 'muted'}, `${current.artist} · queued by ${current.requestedBy.name}`),
+      el('div', {class: 'party-people'}, ...(state?.voice?.listeners ?? []).map(person => el('span', {class: 'party-person'}, person.avatar ? el('img', {src: person.avatar, alt: ''}) : null, person.name))),
+      can ? el('div', {class: 'party-react'}, ...PARTY_EMOJI.map(emoji => el('button', {type: 'button', 'aria-label': `React ${emoji}`, onclick: async () => {
+        await act({action: 'react', emoji}, {quiet: true});
+        await checkReactions();
+      }}, emoji))) : el('p', {class: 'muted', style: 'margin:0'}, 'Join the bot\'s voice channel to react.')),
+    lyricsBox)];
+}
+
+function floatEmoji(emoji: string, name: string) {
+  const bubble = el('div', {class: 'party-float', 'aria-hidden': 'true', style: `left:${8 + (Math.random() * 78)}%`}, el('span', {}, emoji), el('small', {}, name));
+  document.body.append(bubble);
+  window.setTimeout(() => bubble.remove(), 3200);
+}
+
+async function checkReactions() {
+  if (view.name !== 'party' || document.hidden) {
+    return;
+  }
+
+  const reactions = await api<Array<{id: number; name: string; emoji: string}>>(g('/api/reactions')).catch(() => []);
+  for (const {id, name, emoji} of reactions) {
+    if (id > seenReaction) {
+      seenReaction = id;
+      floatEmoji(emoji, name);
+    }
+  }
+}
+
+window.setInterval(() => {
+  void checkReactions();
+}, 1000);
+
+async function startMix(prompt: string) {
+  mixPrompt = prompt;
+  if (await act({action: 'mix', prompt}, {quiet: true})) {
+    await watchMix();
+  }
+}
+
+/** Checks on the mix until it's done. */
+async function watchMix() {
+  try {
+    mixJob = await api<MixJob | null>(g('/api/mix'));
+  } catch {
+    // Try again below.
+  }
+
+  renderAll();
+  if (mixJob?.running && view.name === 'mix') {
+    window.setTimeout(() => {
+      void watchMix();
+    }, 1500);
+  }
+}
+
+function mixView(): Node[] {
+  const box = el('textarea', {id: 'mix-prompt', rows: 3, maxlength: 300, placeholder: 'Late night drive, 2000s rap, songs like Pink + White, hype for ranked…', 'aria-label': 'What do you want to hear?'}) as HTMLTextAreaElement;
+  box.value = mixPrompt;
+  box.addEventListener('input', () => {
+    mixPrompt = box.value;
+  });
+  const running = Boolean(mixJob?.running);
+  const mix = mixJob?.mix;
+  const songs = mix?.songs ?? [];
+  return [el('div', {class: 'section'},
+    el('h2', {style: 'font-size:28px'}, 'AI Mix'),
+    el('p', {class: 'muted', style: 'margin:0'}, 'Describe what you want to hear and get about 25 songs to queue or save.'),
+    box,
+    el('div', {class: 'chips'},
+      el('button', {class: 'pill on', disabled: running, onclick: async () => {
+        if (mixPrompt.trim()) {
+          await startMix(mixPrompt);
+        } else {
+          toast('Describe what you want, or use Based on us');
+        }
+      }}, svg('spark', 16), 'Make a mix'),
+      el('button', {class: 'pill', disabled: running, onclick: async () => startMix('')}, 'Based on us')),
+    running ? el('p', {class: 'empty', role: 'status'}, `${mixJob!.message} This takes up to a minute.`) : null,
+    !running && mixJob?.message ? el('p', {class: 'empty', role: 'alert'}, `🚫 ${mixJob.message}`) : null),
+  ...(mix && !running ? [
+    el('div', {class: 'section', style: 'padding-bottom:0'}, el('h2', {}, mix.name)),
+    playActions(() => songs.map(song => song.query), [
+      el('button', {class: 'pill outline', onclick: () => newPlaylistDialog(songs, false, mix.name)}, 'Save as playlist'),
+    ]),
+    el('div', {class: 'section'}, trackList(songs.map(song => ({...song, ctx: 'search' as const})), {colTitle: ''})),
+  ] : [])];
 }
 
 function statusView(): Node[] {
@@ -1260,7 +1378,9 @@ function renderSide(): Child[] {
       el('button', {class: `pill${view.name === 'home' ? ' on' : ''}`, onclick: () => openView({name: 'home'})}, svg('home', 16), 'Home'),
       el('button', {class: `pill${view.name === 'search' ? ' on' : ''}`, onclick: () => openView({name: 'search'})}, svg('search', 16), 'Search'),
       el('button', {class: `pill${view.name === 'year' ? ' on' : ''}`, onclick: () => openView({name: 'year'})}, 'Wrapped'),
-      el('button', {class: `pill${view.name === 'radio' ? ' on' : ''}`, onclick: () => openView({name: 'radio'})}, svg('radio', 16), 'Radio')),
+      el('button', {class: `pill${view.name === 'radio' ? ' on' : ''}`, onclick: () => openView({name: 'radio'})}, svg('radio', 16), 'Radio'),
+      state?.aiMix ? el('button', {class: `pill${view.name === 'mix' ? ' on' : ''}`, onclick: () => openView({name: 'mix'})}, svg('spark', 16), 'AI Mix') : null,
+      el('button', {class: `pill${view.name === 'party' ? ' on' : ''}`, onclick: () => openView({name: 'party'})}, svg('party', 16), 'Party')),
     otherGuilds.length > 1 ? el('select', {class: 'side-search', 'aria-label': 'Server', onchange: (e: Event) => {
       try {
         window.localStorage.setItem('guild', (e.target as HTMLSelectElement).value);
@@ -1419,8 +1539,8 @@ function renderAll() {
   const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), else: s.elsewhere, qs: s.queueSize, loop: s.loop, vol: s.volume, fx: s.effectsLabel, eq: s.effects, auto: s.autoplay, stay: s.stay, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
   replaceIfChanged('side', regions.side, JSON.stringify([libTab, libFilter, playlists, artists.map(a => a.name + a.plays), sessions.map(x => x.id), recent.map(r => r.key), view]), renderSide);
   // Pages that show live data rebuild when it changes; the rest only when their own data does.
-  const live = ['home', 'queue', 'lyrics'].includes(view.name) ? dynamic : JSON.stringify([s.currentKey, s.me.inBotChannel]);
-  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, radio.stations.map(x => x.query), radio.genres.length, radioQuery, radioGenre, radioLoading, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
+  const live = ['home', 'queue', 'lyrics', 'party'].includes(view.name) ? dynamic : JSON.stringify([s.currentKey, s.me.inBotChannel]);
+  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, radio.stations.map(x => x.query), radio.genres.length, radioQuery, radioGenre, radioLoading, mixJob, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
   replaceIfChanged('right', regions.right, dynamic, renderRight);
   replaceIfChanged('bar', regions.bar, JSON.stringify([dynamic, view.name]), renderBar);
   replaceIfChanged('tabbar', regions.tabbar, JSON.stringify([view.name, mobileLibrary]), renderTabbar);

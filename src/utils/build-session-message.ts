@@ -1,3 +1,4 @@
+import {aiMixReady} from '../services/ai-mix-ready.js';
 import {ButtonStyle, EmbedBuilder, escapeMarkdown} from 'discord.js';
 import type Player from '../services/player.js';
 import {MediaSource, STATUS} from '../services/player-types.js';
@@ -153,6 +154,10 @@ export const buildSessionMessages = (session: ListeningSessionRecord, player?: P
       panelButton('pl:save:current', '➕ Save song'),
       panelButton('fx:open', '🎛️ Sound'),
       panelButton('radio:open', '📻 Radio'),
+    ));
+    components.push(row(
+      panelButton('lyr:open', '🎤 Lyrics', current.isLive),
+      ...(aiMixReady() ? [panelButton('mix:open', '✨ AI Mix')] : []),
     ));
   }
 

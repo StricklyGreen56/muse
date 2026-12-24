@@ -132,6 +132,18 @@ export default class SpotifyCatalog {
     });
   }
 
+  /** Whether a song exists: the Spotify track, or null when there's no such song by that artist. */
+  async findTrack(title: string, artist: string): Promise<CatalogTrack | null> {
+    return this.cached(`track:${title.toLowerCase()}|${artist.toLowerCase()}`, 12 * HOURS, async () => {
+      const {body} = await this.spotify.search(`${title} ${artist}`.slice(0, 200), ['track'], {limit: 5, market: 'US'});
+      // "Song (feat. X)" and "Song - Remastered 2011" are still that song.
+      const base = (name: string) => name.replace(/\s*[([].*$/, '').replace(/\s+-\s.*$/, '').replace(/\s+(feat\.?|ft\.?)\s.*$/i, '');
+      const match = (body.tracks?.items ?? []).find(track => track.artists.some(by => sameName(by.name, artist))
+        && (sameName(track.name, title) || sameName(base(track.name), base(title))));
+      return match ? toTrack(match, match.album) : null;
+    });
+  }
+
   /** Each part loads on its own, so one failing Spotify call doesn't blank the page. */
   async artistPage(id: string, knownName = '') {
     return this.cached(`artist:${id}`, 6 * HOURS, async () => {

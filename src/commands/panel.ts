@@ -13,6 +13,7 @@ import {
 import {SlashCommandBuilder} from '@discordjs/builders';
 import {inject, injectable} from 'inversify';
 import Command from './index.js';
+import {aiMixReady} from '../services/ai-mix-ready.js';
 import {TYPES} from '../types.js';
 import AddQueryToQueue from '../services/add-query-to-queue.js';
 import PlayerManager from '../managers/player.js';
@@ -46,6 +47,8 @@ export const buildControlPanel = () => {
       '**🔁 Wrong version?** — swap a lyric video or live cut for the right one',
       '**🎵 Playlists** — play the server\'s playlists or make your own',
       '**📻 Radio** — live stations from around the world',
+      '**🎤 Lyrics** — follow along, privately',
+      ...(aiMixReady() ? ['**✨ AI Mix** — describe a mood, get a playlist'] : []),
       '**🎛️ Sound** — bass boost, nightcore, slowed, 8D, speed, EQ, autoplay and 24/7',
       '',
       '*Everything opens privately, just for you. Join a voice channel before adding songs.*',
@@ -71,6 +74,8 @@ export const buildControlPanel = () => {
     buttonRow(
       button('radio:open', {label: 'Radio', emoji: '📻', style: ButtonStyle.Primary}),
       button('fx:open', {label: 'Sound', emoji: '🎛️'}),
+      button('lyr:open', {label: 'Lyrics', emoji: '🎤'}),
+      ...(aiMixReady() ? [button('mix:open', {label: 'AI Mix', emoji: '✨', style: ButtonStyle.Success})] : []),
     ),
   ];
 

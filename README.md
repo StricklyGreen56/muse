@@ -19,6 +19,8 @@ Muse is a **highly-opinionated midwestern self-hosted** Discord music bot **that
 - 📎 Files posted in Discord: right-click the message → Apps → Play this, or use `/playfile`
 - 📻 Internet radio from the Radio Browser directory (`/radio`, or the dashboard)
 - 🎛️ Bass boost, nightcore, slowed + reverb, 8D, speed and EQ (`/effects`)
+- 🎤 Lyrics that follow along (`/lyrics`), on the dashboard too
+- ✨ AI Mix: describe a mood and get a playlist (`/mix`; needs `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN`, a Workers AI token)
 - ♾️ Autoplay of similar songs when the queue ends (`/autoplay`) and a 24/7 mode (`/247`)
 - ⏩ Seeking within a song/video
 - 💾 Local caching for better performance
