@@ -6,7 +6,7 @@ import {BUTTON_PNGS, SPOTIFY_PNG, YOUTUBE_PNG} from './song-icon-images.js';
 const images = {spotify: SPOTIFY_PNG, youtube: YOUTUBE_PNG, ...BUTTON_PNGS};
 type IconName = keyof typeof images;
 
-const FALLBACKS: Record<IconName, string> = {spotify: '🎵', youtube: '🎵', previous: '⏮️', next: '⏭️', pause: '⏸️', play: '▶️', add: '➕'};
+const FALLBACKS: Record<IconName, string> = {spotify: '🎵', youtube: '🎵', previous: '⏮️', next: '⏭️', pause: '⏸️', play: '▶️', add: '➕', like: '👍', dislike: '👎'};
 const icons = new Map<IconName, {id: string; name: string}>();
 
 /** Uses this app's own emoji for logos and buttons, adding them the first time. Without them, normal emoji show. */

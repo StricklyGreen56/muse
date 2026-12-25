@@ -11,6 +11,7 @@ import Dashboard from './web/dashboard.js';
 import PlayerManager from './managers/player.js';
 import AddQueryToQueue from './services/add-query-to-queue.js';
 import Command from './commands/index.js';
+import type QuizCommand from './commands/quiz.js';
 import GetSongs from './services/get-songs.js';
 import SpotifyCatalog from './services/spotify-catalog.js';
 import ThirdParty from './services/third-party.js';
@@ -39,7 +40,8 @@ const startDashboard = async (config: Config) => {
     return;
   }
 
-  const voteSkip = container.getAll<Command>(TYPES.Command).find(command => command.slashCommand.name === 'voteskip');
+  const commands = container.getAll<Command>(TYPES.Command);
+  const voteSkip = commands.find(command => command.slashCommand.name === 'voteskip');
   const dashboard = new Dashboard(
     container.get<Client>(TYPES.Client),
     container.get<PlayerManager>(TYPES.Managers.Player),
@@ -51,6 +53,7 @@ const startDashboard = async (config: Config) => {
       publicUrl: process.env.DASHBOARD_URL?.trim().replace(/\/+$/, '') || undefined,
       dataDir: config.DATA_DIR,
       getSongs: async (query, limit) => container.get<GetSongs>(TYPES.Services.GetSongs).getSongs(query, limit, false),
+      quiz: commands.find(command => command.slashCommand.name === 'quiz') as unknown as QuizCommand,
       spotify: container.isBound(TYPES.ThirdParty) ? new SpotifyCatalog(container.get<ThirdParty>(TYPES.ThirdParty).spotify) : undefined,
     },
   );

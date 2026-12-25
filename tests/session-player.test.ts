@@ -296,7 +296,7 @@ describe('moving the player onto public queue receipts', () => {
     expect(f.player.setPlayingMessageUpdater).toHaveBeenLastCalledWith(expect.any(Function), next.id, {keepAfterFinish: true, retryOnError: true});
     await f.state.updater!();
     expect(next.edit.mock.calls.every(([payload]) => payload.content === undefined)).toBe(true);
-    expect(next.edit.mock.calls.at(-1)![0].components).toHaveLength(1);
+    expect(next.edit.mock.calls.at(-1)![0].components).toHaveLength(2);
     f.state.record.endedAt = new Date();
     f.state.record.entries[0].status = 'stopped';
     await f.state.updater!();
@@ -427,7 +427,7 @@ describe('moving the player onto public queue receipts', () => {
     const next = receipt(f);
     await expect(f.service.attachToReply(f.player as never, f.channel as never, Promise.resolve(next as never))).rejects.toThrow('SQLite unavailable');
     expect(f.state.record.messageId).toBe('100');
-    expect(f.card.edit.mock.calls.at(-1)![0].components).toHaveLength(1);
+    expect(f.card.edit.mock.calls.at(-1)![0].components).toHaveLength(2);
     expect(next.edit).toHaveBeenLastCalledWith(expect.objectContaining({embeds: [], components: []}));
     expect(f.card.delete).not.toHaveBeenCalled();
     expect(next.delete).not.toHaveBeenCalled();
@@ -986,7 +986,7 @@ describe('bounded session rendering', () => {
     expect(labels({components: menu()} as never)).toEqual([
       'Lyrics', 'Vote skip', 'Wrong version?', 'Save song',
       'Queue', 'Shuffle', 'Remove songs', '−10s', '+10s',
-      'Playlists', 'Radio', 'Sound',
+      'Playlists', 'Radio', 'Sound', 'Blend', 'Quiz',
       'History', 'Sessions', 'Stats', 'Wrapped',
     ]);
     expect(menu().flatMap(row => row.components).some(button => button.disabled)).toBe(false);

@@ -130,8 +130,8 @@ type PlayingMessageState = {
 };
 
 export interface PlayerOptions {
-  /** Picks the next song from what has played, for autoplay. */
-  findSimilarSong?: (played: SongMetadata[]) => Promise<SongMetadata | null>;
+  /** Picks the next song from what has played and who is listening, for autoplay. */
+  findSimilarSong?: (played: SongMetadata[], audience: {guildId: string; listeners: string[]}) => Promise<SongMetadata | null>;
   /** Whether the card should name its voice channel. */
   showChannel?: () => boolean;
   /** Joins voice as another bot account instead of the main one. */
@@ -188,6 +188,8 @@ export default class {
   private autoplayPick?: {after: QueuedSong; song: Promise<QueuedSong | null>};
   private autoplayFailures = 0;
   private pausedForEmptyRoom = false;
+  // Set while something else, like the music quiz, uses the voice connection.
+  private holder?: {resume: boolean; onTaken: () => void};
 
   private readonly channelToSpeakingUsers: Map<string, Set<string>> = new Map();
   private volumeBeforeVoiceActivity?: number;
@@ -288,7 +290,92 @@ export default class {
     return voiceConnection;
   }
 
+  /** Whether the music is waiting for something else, like the music quiz, to finish. */
+  get isOnHold(): boolean {
+    return Boolean(this.holder);
+  }
+
+  /**
+   * Lends the voice connection out. The music stops where it is, and goes on
+   * from there after release(). onTaken is called if the bot leaves meanwhile.
+   */
+  async hold(onTaken: () => void): Promise<{connection: VoiceConnection; release: () => Promise<void>}> {
+    const connection = await this.ensureVoiceConnectionReady();
+    if (this.holder) {
+      throw new Error('a music quiz is already on');
+    }
+
+    const holder = {resume: Boolean(this.getCurrent()) && this.status !== STATUS.PAUSED, onTaken};
+    this.holder = holder;
+    this.cancelIdleDisconnect();
+    this.playbackAttempts.invalidate();
+    if (this.status === STATUS.PLAYING) {
+      this.pause();
+    }
+
+    // Start a fresh stream afterwards; this one would go stale during a long quiz.
+    this.stopAudioPlayer(true);
+    this.audioPlayer = null;
+    this.audioResource = null;
+    this.requestPlayingMessageUpdate();
+
+    return {connection, release: async () => {
+      if (this.holder !== holder) {
+        return;
+      }
+
+      this.holder = undefined;
+      const settings = await getGuildSettings(this.guildId);
+      if (!this.getCurrent()) {
+        this.scheduleIdleDisconnect(settings);
+      } else if (holder.resume && this.currentChannel && getSizeWithoutBots(this.currentChannel) === 0) {
+        this.pausedForEmptyRoom = true;
+      } else if (holder.resume) {
+        await this.play();
+      }
+
+      this.requestPlayingMessageUpdate();
+    }};
+  }
+
+  /** Opens part of a song without touching the queue or the history. Close it with closeClip(). */
+  async openClip(song: QueuedSong, start: number, seconds: number): Promise<AudioResource> {
+    const cacheHash = this.getHashForCache(this.getAudioCacheKey(song, song.length + song.offset));
+    const cached = await this.fileCache.getEntryFor(cacheHash);
+    const media = cached ? null : await this.fetchMediaSource(song);
+    await this.waitForMediaAvailability(media?.availableAt);
+    const stream = await this.createRemoteReadStream({
+      url: cached?.path ?? media!.url,
+      cacheKey: '',
+      ffmpegInputOptions: [
+        ...(media ? '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5'.split(' ').concat(this.buildFfmpegHeaderOptions(media.headers)) : []),
+        '-ss',
+        String(start),
+        '-t',
+        String(seconds),
+      ],
+      audioFilters: `afade=t=in:d=0.4,afade=t=out:st=${Math.max(0, seconds - 1.5)}:d=1.5`,
+    }, () => true);
+    const resource = this.createAudioStream(stream!);
+    resource.volume?.setVolume(this.getVolume() / 100);
+    return resource;
+  }
+
+  closeClip(resource: AudioResource): void {
+    // Closing the source makes the rest of the chain report an early end. Nobody is listening to it anymore.
+    resource.playStream.on('error', () => undefined);
+    const input = this.audioResourceInputs.get(resource);
+    if (input) {
+      this.destroyStaleStream(input);
+    }
+
+    resource.playStream.destroy();
+  }
+
   disconnect(reason: 'disconnected' | 'stopped' = 'disconnected'): void {
+    const {holder} = this;
+    this.holder = undefined;
+    holder?.onTaken();
     this.voiceConnectionGeneration++;
     this.pendingConnection = undefined;
     this.prefetchedMedia = undefined;
@@ -325,7 +412,7 @@ export default class {
 
   async seek(positionSeconds: number, {preservePausedState = false} = {}): Promise<void> {
     const attempt = this.playbackAttempts.begin();
-    const stayPaused = preservePausedState && this.status === STATUS.PAUSED;
+    const stayPaused = this.isOnHold || (preservePausedState && this.status === STATUS.PAUSED);
     try {
       await this.seekWithAttempt(positionSeconds, attempt, stayPaused);
     } finally {
@@ -379,7 +466,7 @@ export default class {
       channelId,
       songs: [current, ...this.getQueue()],
       position: this.positionInSeconds,
-      paused: this.status === STATUS.PAUSED && !this.pausedForEmptyRoom,
+      paused: this.status === STATUS.PAUSED && !this.pausedForEmptyRoom && !this.holder?.resume,
       volume: this.volume,
       loopSong: this.loopCurrentSong,
       loopQueue: this.loopCurrentQueue,
@@ -474,6 +561,11 @@ export default class {
   }
 
   async play(allowAgeRestrictedFallback = true): Promise<void> {
+    if (this.holder) {
+      this.holder.resume = true; // Starts once the quiz is over
+      return;
+    }
+
     const attempt = this.playbackAttempts.begin();
     await this.playWithAttempt(attempt, allowAgeRestrictedFallback);
   }
@@ -822,7 +914,7 @@ export default class {
   }
 
   leaveIfIdle(): void {
-    if (this.voiceConnection && this.status !== STATUS.PLAYING && !this.getCurrent()) {
+    if (this.voiceConnection && this.status !== STATUS.PLAYING && !this.getCurrent() && !this.holder) {
       this.disconnect();
     }
   }
@@ -833,6 +925,11 @@ export default class {
     if (!this.getCurrent()) {
       this.status = STATUS.IDLE;
     }
+  }
+
+  /** After a like or dislike, so the next autoplay song takes it into account. */
+  forgetAutoplayPick(): void {
+    this.autoplayPick = undefined;
   }
 
   /** Plays a song like the last one if the queue has run out. */
@@ -1705,12 +1802,17 @@ export default class {
       });
     }
 
+    this.scheduleIdleDisconnect(settings);
+  }
+
+  private scheduleIdleDisconnect(settings: Setting): void {
     const {secondsToWaitAfterQueueEmpties} = settings;
     if (secondsToWaitAfterQueueEmpties !== 0 && !(settings.stayInVoice && this.canStay)) {
+      this.cancelIdleDisconnect();
       this.disconnectTimer = setTimeout(() => {
         // Make sure we are not accidentally playing
         // when disconnecting
-        if (this.status === STATUS.IDLE) {
+        if (this.status === STATUS.IDLE && !this.holder) {
           this.disconnect();
         }
       }, secondsToWaitAfterQueueEmpties * 1000);
@@ -1727,7 +1829,8 @@ export default class {
           return null;
         }
 
-        const found = await findSimilarSong(played);
+        const listeners = [...(this.currentChannel?.members?.values() ?? [])].filter(member => !member.user.bot).map(member => member.id);
+        const found = await findSimilarSong(played, {guildId: this.guildId, listeners});
         // Autoplay songs belong to the bot, so nobody is blamed for them.
         return found && {...found, addedInChannelId: after.addedInChannelId, requestedBy: this.currentChannel?.client.user?.id ?? after.requestedBy};
       })().catch((error: unknown) => {
@@ -1907,7 +2010,11 @@ export default class {
           return;
         }
 
-        console.error(`Playback buffer failed after playback began for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
+        // Closing a stream on purpose ends the buffer early too. That's not a problem to report.
+        if (!this.retiredPlaybackStreams.has(returnedStream)) {
+          console.error(`Playback buffer failed after playback began for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
+        }
+
         destroyCacheWrite();
       };
 

@@ -114,7 +114,7 @@ export const buildNowPlayingEmbed = (player: Player): EmbedBuilder => {
   const upNext = next && `Up next: **${escapeMarkdown(truncate(songName(next).title, 60))}**${waiting > 1 ? ` and ${waiting - 1} more` : ''}`;
   const embed = new EmbedBuilder()
     .setColor(isPlaying ? 0x1DB954 : 0x4E5058)
-    .setAuthor({name: isPlaying ? 'Now playing' : 'Paused'})
+    .setAuthor({name: player.isOnHold ? 'Waiting for the music quiz to finish' : isPlaying ? 'Now playing' : 'Paused'})
     .setDescription([
       `### ${url ? `[${name}](${url})` : name}`,
       `${artist ? `${escapeMarkdown(truncate(artist, 100))} · ` : ''}added by <@${song.requestedBy}>`,

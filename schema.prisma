@@ -129,3 +129,19 @@ model PlaylistSong {
 
   @@index([playlistId, position])
 }
+
+model SongRating {
+  id        String   @id
+  guildId   String
+  userId    String
+  songKey   String // The song itself, whichever upload was playing (see song-identity.ts)
+  title     String
+  artist    String
+  url       String
+  source    String
+  length    Float
+  value     Int // 1 likes it, -1 dislikes it
+  updatedAt DateTime @updatedAt
+
+  @@unique([guildId, userId, songKey])
+}

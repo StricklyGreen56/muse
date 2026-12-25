@@ -54,6 +54,10 @@ import Stay from './commands/stay.js';
 import Radio from './commands/radio.js';
 import Lyrics from './commands/lyrics.js';
 import Mix from './commands/mix.js';
+import Like from './commands/like.js';
+import Dislike from './commands/dislike.js';
+import Blend from './commands/blend.js';
+import Quiz from './commands/quiz.js';
 import ThirdParty from './services/third-party.js';
 import FileCacheProvider from './services/file-cache.js';
 import KeyValueCacheProvider from './services/key-value-cache.js';
@@ -128,6 +132,10 @@ if (config.SPOTIFY_CLIENT_ID !== '' && config.SPOTIFY_CLIENT_SECRET !== '') {
   Radio,
   Lyrics,
   Mix,
+  Like,
+  Dislike,
+  Blend,
+  Quiz,
 ].forEach(command => {
   container.bind<Command>(TYPES.Command).to(command).inSingletonScope();
 });

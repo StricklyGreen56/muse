@@ -10,7 +10,7 @@ import SpotifyCatalog from '../services/spotify-catalog.js';
 import ThirdParty from '../services/third-party.js';
 import {isUserInVoice} from '../utils/channels.js';
 import PanelStore, {PANEL_EXPIRED} from '../utils/panel-state.js';
-import {createPlaylist, getPlaylist, NAME_MAX} from '../utils/playlists.js';
+import {createPlaylistWithFreeName} from '../utils/playlists.js';
 import {truncate} from '../utils/string.js';
 import {button, buttonRow} from '../utils/ui.js';
 
@@ -77,7 +77,7 @@ export default class implements Command {
       await this.make(interaction as ButtonInteraction, saved.prompt);
     } else if (action === 'save') {
       await interaction.deferReply({ephemeral: true});
-      const playlist = await this.save(interaction.guild!.id, interaction.user.id, saved.mix);
+      const playlist = await createPlaylistWithFreeName(interaction.guild!.id, saved.mix.name, interaction.user.id, saved.mix.songs);
       await interaction.editReply(`💾 Saved **${escapeMarkdown(playlist.name)}** with ${playlist.songs.length} songs. Find it under 🎵 Playlists.`);
     } else if (action === 'play') {
       if (!isUserInVoice(interaction.guild!, interaction.user)) {
@@ -95,16 +95,6 @@ export default class implements Command {
     if (!aiMixReady()) {
       throw new Error('AI Mix isn\'t set up on this bot yet');
     }
-  }
-
-  private async save(guildId: string, userId: string, mix: Mix) {
-    let {name} = mix;
-    // eslint-disable-next-line no-await-in-loop
-    for (let n = 2; await getPlaylist(guildId, name); n++) {
-      name = `${mix.name.slice(0, NAME_MAX - 5)} (${n})`;
-    }
-
-    return createPlaylist(guildId, name, userId, mix.songs);
   }
 
   private async make(interaction: ChatInputCommandInteraction | ModalSubmitInteraction | ButtonInteraction, prompt: string) {

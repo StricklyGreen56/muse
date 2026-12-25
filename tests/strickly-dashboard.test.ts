@@ -8,6 +8,11 @@ import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 vi.mock('../src/utils/db.js', () => ({prisma: {
   listeningSessionEntry: {findMany: async () => [{title: 'Lust', artist: 'Lil Skies', url: 'abcdefghijk', source: 'Youtube', length: 200, requestedBy: 'u1', startedAt: new Date(), endedAt: new Date(), status: 'completed', sessionId: 's'}]},
   listeningSession: {findMany: async () => []},
+  songRating: {
+    findMany: async ({where}: any) => pl.ratings.filter(rating => Object.entries(where).every(([key, value]) => rating[key] === value)),
+    deleteMany: async () => { pl.ratings.length = 0; },
+    upsert: async ({create}: any) => { pl.ratings.push(create); },
+  },
 }}));
 vi.mock('../src/inversify.config.js', () => ({default: {}}));
 vi.mock('../src/utils/get-guild-settings.js', () => ({getGuildSettings: async () => ({autoplay: true, stayInVoice: false})}));
@@ -18,6 +23,7 @@ vi.mock('../src/utils/lyrics.js', async importOriginal => ({
 const pl = vi.hoisted(() => ({
   playlist: {id: 'p1', name: 'Raid Night', createdBy: 'u2', songs: [{id: 's1', title: 'Lust', artist: 'Lil Skies', length: 190, query: 'https://www.youtube.com/watch?v=abcdefghijk', thumbnail: null}]},
   deleted: [] as string[],
+  ratings: [] as any[],
 }));
 vi.mock('../src/utils/playlists.js', () => ({
   listPlaylists: async () => [{...pl.playlist, songCount: 1}],
@@ -60,6 +66,9 @@ const player = {
   shuffle: vi.fn(),
   removeFromQueue: vi.fn((position: number) => queue.splice(position - 1, 1)),
   refreshPlayingMessage: vi.fn(),
+  forgetAutoplayPick: vi.fn(),
+  isOnHold: false,
+  move: vi.fn((from: number, to: number) => { queue.splice(to - 1, 0, ...queue.splice(from - 1, 1)); }),
   getVolume: () => 80,
   setVolume: vi.fn(),
   loopCurrentSong: false,
@@ -90,6 +99,8 @@ const catalog = {
 const addFromDashboard = vi.fn(async () => ({title: 'Lust', count: 1}));
 const voteSkip = {vote: vi.fn(async () => '🗳️ **Green** voted'), status: () => ({votes: 1, needed: 2, voters: ['u1']})};
 
+const quiz = {view: vi.fn(() => ({phase: 'asking', round: 1})), start: vi.fn(async () => undefined), stop: vi.fn(), answer: vi.fn(async () => { throw new Error('too late, that round is over'); })};
+
 beforeAll(async () => {
   // Discord's OAuth + user endpoints, faked.
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -108,7 +119,7 @@ beforeAll(async () => {
   }) as typeof fetch;
 
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dash-'));
-  const dashboard = new Dashboard(client as never, {get: () => player, all: () => [player]} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], ''], spotify: catalog as never});
+  const dashboard = new Dashboard(client as never, {get: () => player, all: () => [player]} as never, {addFromDashboard} as never, voteSkip, {clientSecret: 's', publicUrl: 'https://music.example.com', dataDir, getSongs: async () => [[], ''], spotify: catalog as never, quiz: quiz as never});
   // static files live next to the compiled server; point at a temp copy
   const webRoot = path.join(dataDir, 'web');
   mkdirSync(webRoot);
@@ -339,5 +350,56 @@ describe('dashboard server', () => {
       {query: 'javascript:alert(1)', title: 'Bad'},
     ]}});
     expect(saved.json.message).toBe('Saved One to Raid Night');
+  });
+
+  it('moves songs by who they should follow, and says so when the queue changed', async () => {
+    const before = [...queue];
+    const song = (url: string) => ({...queue[0], url, title: url.toUpperCase()});
+    queue.splice(0, queue.length, song('a'), song('b'), song('c'), song('d'));
+    const move = async (from: string, after: string | null, stale = 0) => {
+      const ref = (url: string) => ({position: queue.findIndex(item => item.url === url) + 1 + stale, url, offset: 0});
+      return call('/api/action?guild=g1', {session, body: {action: 'move', song: ref(from), after: after && ref(after)}});
+    };
+
+    const order = () => queue.map(item => item.url).join('');
+    expect((await move('a', 'c')).json.message).toBe('Moved A');
+    expect(order()).toBe('bcad');
+    await move('d', 'b');
+    expect(order()).toBe('bdca');
+    await move('a', null);
+    expect(order()).toBe('abdc');
+    await move('c', 'cur'); // It was dropped behind a song that is playing by now
+    expect(order()).toBe('cabd');
+    await move('b', 'c', 1); // One song ended since the page was drawn
+    expect(order()).toBe('cbad');
+    await move('b', 'c');
+    expect(order()).toBe('cbad');
+    expect((await move('b', 'gone')).json.error).toContain('just changed');
+    expect((await move('gone', 'b')).json.error).toContain('isn\'t in the queue');
+    queue.splice(0, queue.length, ...before);
+  });
+
+  it('rates the current song or any other, and lists the likes', async () => {
+    const rate = async (body: object) => call('/api/action?guild=g1', {session, body: {action: 'rate', ...body}});
+    expect((await rate({value: 1})).json.state.rating).toEqual({likes: 1, mine: 1});
+    expect((await rate({value: 1, song: {query: 'https://www.youtube.com/watch?v=abcdefghijk', title: 'Lust', artist: 'Lil Skies', length: 200}})).json.message).toBe('You like Lust');
+    expect((await call('/api/liked?guild=g1', {session})).json.map((item: any) => item.title)).toEqual(['Free Bird', 'Lust']);
+    expect((await call('/api/liked?guild=g1', {session})).json[1].query).toBe('https://www.youtube.com/watch?v=abcdefghijk');
+    expect((await rate({value: 1, song: {query: 'javascript:alert(1)', title: 'x'}})).json.error).toContain('can\'t be rated');
+    expect((await rate({value: 0})).json.state.rating).toEqual({likes: 0, mine: 0});
+  });
+
+  it('offers blends and the quiz', async () => {
+    expect((await call('/api/people?guild=g1', {session})).json).toEqual([{id: 'u1', name: 'Green', plays: 1}]);
+    expect((await call('/api/blend?guild=g1&people=u1', {session})).json.error).toContain('at least two');
+    expect((await call('/api/blend?guild=g1&people=u1,u2', {session})).json.error).toContain('needs to add at least 3 songs');
+    expect((await call('/api/quiz?guild=g1', {session})).json.phase).toBe('asking');
+    await call('/api/action?guild=g1', {session, body: {action: 'quizStart', rounds: 5}});
+    expect(quiz.start).toHaveBeenCalledWith(guild, members.get('u1'), 5);
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'quizAnswer', id: 1, round: 1, choice: 2}})).json.error).toContain('too late');
+    expect(quiz.answer).toHaveBeenCalledWith(guild, 'u1', {id: 1, round: 1, choice: 2});
+    player.isOnHold = true;
+    expect((await call('/api/action?guild=g1', {session, body: {action: 'resume'}})).json.error).toContain('after the quiz');
+    player.isOnHold = false;
   });
 });

@@ -7,6 +7,7 @@ import uniqueSongs from '../utils/unique-songs.js';
 import {TYPES} from '../types.js';
 import GetSongs from '../services/get-songs.js';
 import {MediaSource, SongMetadata, STATUS} from './player.js';
+import type Player from './player.js';
 import SessionPlayer from './session-player.js';
 import PlayerManager from '../managers/player.js';
 import {getMemberVoiceChannel, getMostPopularVoiceChannel} from '../utils/channels.js';
@@ -235,15 +236,7 @@ export default class AddQueryToQueue {
       newSongs = await Promise.all(newSongs.map(this.skipNonMusicSegments.bind(this)));
     }
 
-    const channel = this.dashboardChannel(guild, [
-      player.getCurrent()?.addedInChannelId,
-      player.listeningSession?.snapshot()?.channelId,
-      ...await this.panelChannelIds(guild),
-      await this.lastSessionChannelId(guild),
-    ]);
-    if (!channel) {
-      throw new Error('I can\'t find a text channel I\'m allowed to post in');
-    }
+    const channel = await this.musicChannel(guild, player);
 
     const queuedSongs = newSongs.map(song => ({...song, addedInChannelId: channel.id, requestedBy: userId}));
     if (player.voiceConnection === null) {
@@ -277,6 +270,21 @@ export default class AddQueryToQueue {
     });
 
     return {title: newSongs[0].title, count: newSongs.length};
+  }
+
+  /** The text channel to post in when something was started from the dashboard. */
+  public async musicChannel(guild: Guild, player: Player): Promise<GuildTextBasedChannel> {
+    const channel = this.dashboardChannel(guild, [
+      player.getCurrent()?.addedInChannelId,
+      player.listeningSession?.snapshot()?.channelId,
+      ...await this.panelChannelIds(guild),
+      await this.lastSessionChannelId(guild),
+    ]);
+    if (!channel) {
+      throw new Error('I can\'t find a text channel I\'m allowed to post in');
+    }
+
+    return channel;
   }
 
   /** Channels where a sticky /panel lives in this server (where people use the bot). */

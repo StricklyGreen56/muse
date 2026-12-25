@@ -11,6 +11,7 @@ import SessionHistoryPublisher from './session-history-publisher.js';
 import SpotifyCatalog from './spotify-catalog.js';
 import ThirdParty from './third-party.js';
 import {lookUpSpotify} from '../utils/spotify-links.js';
+import {likeCount, songRatings} from '../utils/ratings.js';
 import canUsePlaybackCommand from '../utils/can-use-playback-command.js';
 import {getGuildSettings} from '../utils/get-guild-settings.js';
 import {buildHistoryMessages, buildMoreMessage, buildQueueMessage, buildReceiptLine, buildSessionMessage, buildSessionMessages, buildStartedLines, SESSION_BUTTON_PREFIX} from '../utils/build-session-message.js';
@@ -526,6 +527,15 @@ export default class SessionPlayer {
 
   private lookUpCurrentSong(player: Player): void {
     const song = player.getCurrent();
+    if (song && !song.isLive) {
+      const shown = likeCount(player.guildId, song);
+      void songRatings(player.guildId, song).then(({likes}) => {
+        if (likes !== shown) {
+          player.refreshPlayingMessage();
+        }
+      }, () => undefined); // Only the number on the button is missing.
+    }
+
     if (song && this.catalog) {
       void lookUpSpotify(song, this.catalog).then(isFound => {
         if (isFound) {

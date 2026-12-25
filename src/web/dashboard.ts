@@ -15,6 +15,10 @@ import {spotifyError} from '../services/spotify-catalog.js';
 import type {CatalogAlbum, CatalogArtist, CatalogTrack} from '../services/spotify-catalog.js';
 import {aggregateSongs, computeWrapped, fetchHistoryEntries, fetchSessions, HistorySong, songToQuery, yearOf} from '../utils/history.js';
 import {resolvePositions} from '../commands/remove.js';
+import type QuizCommand from '../commands/quiz.js';
+import {currentSong} from '../commands/like.js';
+import {blendFor, blendPeople} from '../utils/blend.js';
+import {fetchRatings, rateSong, songRatings, type RatedSong, type Rating} from '../utils/ratings.js';
 import {memberName, warmNames} from '../utils/member-names.js';
 import {addSongs, canEditPlaylist, createPlaylist, deletePlaylist, importPlaylist, listPlaylists, removeSongs, renamePlaylist, requirePlaylist, songFromQueue} from '../utils/playlists.js';
 import shuffle from 'array-shuffle';
@@ -35,6 +39,8 @@ interface VoteSkipLike {
   vote(guild: Guild, userId: string): Promise<string>;
   status(guild: Guild): {votes: number; needed: number; voters: string[]};
 }
+
+type QuizLike = Pick<QuizCommand, 'view' | 'start' | 'stop' | 'answer'>;
 
 interface Session {
   userId: string;
@@ -91,6 +97,22 @@ const unproxiedImage = (art: unknown) => {
 
 const historyArt = (song: Pick<HistorySong, 'source' | 'url'>) => (song.source === 'Youtube' && /^[\w-]{11}$/.test(song.url) ? proxiedImage(`https://i.ytimg.com/vi/${song.url}/mqdefault.jpg`) : null);
 
+const youtubeId = (query: string) => /[?&]v=([\w-]{11})/.exec(query)?.[1];
+
+/** A song on the page, in the form ratings and history use. */
+const songFromPage = (raw: Record<string, unknown>): RatedSong => {
+  const query = String(raw.query ?? '');
+  if (!/^https?:\/\//.test(query) || query.length > 1000) {
+    throw new Error('that can\'t be rated');
+  }
+
+  const id = youtubeId(query);
+  return {
+    title: String(raw.title ?? '').slice(0, 300) || 'Untitled', artist: String(raw.artist ?? '').slice(0, 200),
+    url: id ?? query, source: id ? 'Youtube' : 'Web', length: Number(raw.length) || 0,
+  };
+};
+
 const songLink = (song: QueuedSong) => (song.source === MediaSource.Youtube ? `https://www.youtube.com/watch?v=${song.url}` : (/^https?:/.test(song.url) ? song.url : null));
 
 /**
@@ -120,6 +142,7 @@ export default class Dashboard {
       dataDir: string;
       getSongs?: (query: string, limit: number) => Promise<[SongMetadata[], string]>;
       spotify?: SpotifyCatalog;
+      quiz?: QuizLike;
     },
   ) {
     this.sessionFile = path.join(options.dataDir, 'dashboard-sessions.json');
@@ -419,6 +442,35 @@ export default class Dashboard {
       return {body: job ? {...job, mix: job.mix && {...job.mix, songs: job.mix.songs.map(({title, artist, query, length, thumbnail}) => ({title, artist, query, length, art: proxiedImage(thumbnail)}))}} : null};
     }
 
+    if (route === 'GET /api/liked') {
+      const liked = (await fetchRatings(guild.id, member.id)).filter(rating => rating.value > 0);
+      return {body: liked.map(song => ({query: songToQuery(song), title: song.title, artist: cleanArtistName(song.artist), length: song.length, art: historyArt(song)}))};
+    }
+
+    if (route === 'GET /api/people') {
+      const people = (await blendPeople(guild.id)).slice(0, 50);
+      await warmNames(guild, people.map(person => person.userId));
+      return {body: people.map(({userId, plays}) => ({id: userId, name: memberName(guild, userId), plays}))};
+    }
+
+    if (route === 'GET /api/blend') {
+      const ids = (url.searchParams.get('people') ?? '').split(',').filter(Boolean).slice(0, 20);
+      await warmNames(guild, ids);
+      const blend = await blendFor(guild.id, ids, id => memberName(guild, id));
+      return {body: {
+        match: blend.match,
+        topArtist: blend.topArtist && cleanArtistName(blend.topArtist),
+        people: ids.map(id => memberName(guild, id)),
+        songs: blend.songs.map(song => ({
+          query: songToQuery(song), title: song.title, artist: cleanArtistName(song.artist), length: song.length, art: historyArt(song), from: song.people.map(id => memberName(guild, id)),
+        })),
+      }};
+    }
+
+    if (route === 'GET /api/quiz') {
+      return {body: this.options.quiz?.view(guild, member.id) ?? null};
+    }
+
     if (route === 'GET /api/reactions') {
       const channelId = member.voice?.channelId;
       return {body: channelId ? this.recentReactions(channelId).map(({id, name, emoji}) => ({id, name, emoji})) : []};
@@ -522,6 +574,7 @@ export default class Dashboard {
     const name = (id: string) => memberName(guild, id);
     const vote = this.voteSkip?.status(guild);
     const settings = await getGuildSettings(guild.id);
+    const rating = current && !current.isLive ? await songRatings(guild.id, current, member.id).catch(() => null) : null;
 
     return {
       guild: {id: guild.id, name: guild.name},
@@ -546,6 +599,9 @@ export default class Dashboard {
         rate: player.playbackRate,
         requestedBy: {id: current.requestedBy, name: name(current.requestedBy)},
       } : null,
+      rating,
+      onHold: player.isOnHold,
+      quizOn: (this.options.quiz?.view(guild, member.id)?.phase ?? 'over') !== 'over',
       vote: vote && current ? {votes: vote.votes, needed: vote.needed, mine: vote.voters.includes(member.id)} : null,
       queue: player.getQueue().slice(0, 100).map((song, index) => ({
         position: index + 1,
@@ -637,6 +693,10 @@ export default class Dashboard {
         return 'Paused';
       case 'resume':
         requireListener();
+        if (player.isOnHold) {
+          throw new Error('the music goes on after the quiz');
+        }
+
         if (player.status === STATUS.PAUSED && player.getCurrent()) {
           await player.play();
           player.refreshPlayingMessage();
@@ -762,6 +822,70 @@ export default class Dashboard {
         const message = await this.voteSkip.vote(guild, member.id);
         player.refreshPlayingMessage();
         return message.replace(/\*\*/g, '');
+      }
+
+      case 'move': {
+        requireListener();
+        const queue = player.getQueue();
+        const refOf = (raw: unknown) => {
+          const {position, url, offset} = (raw ?? {}) as Record<string, unknown>;
+          return {position: Number(position), url: String(url ?? ''), offset: Number(offset ?? 0), title: ''};
+        };
+
+        const [from] = resolvePositions(queue, [refOf(body.song)]);
+        if (!from) {
+          throw new Error('that song isn\'t in the queue anymore');
+        }
+
+        // The page says which song it should follow, since the queue may have moved on meanwhile.
+        const [after] = body.after ? resolvePositions(queue, [refOf(body.after)]) : [];
+        if (body.after && !after && player.getCurrent()?.url !== refOf(body.after).url) {
+          throw new Error('the queue just changed, try again');
+        }
+
+        const {title} = queue[from - 1];
+        const to = after ? (after > from ? after : after + 1) : 1;
+        if (to !== from && after !== from) {
+          player.move(from, to);
+          player.refreshPlayingMessage();
+        }
+
+        return `Moved ${title}`;
+      }
+
+      case 'rate': {
+        const value = Math.sign(Number(body.value) || 0) as Rating;
+        const song = body.song ? songFromPage(body.song as Record<string, unknown>) : currentSong(player);
+        if (!song) {
+          throw new Error('there\'s no song to rate');
+        }
+
+        await rateSong(guild.id, member.id, song, value);
+        player.forgetAutoplayPick();
+        player.refreshPlayingMessage();
+        return value > 0 ? `You like ${song.title}` : value < 0 ? `Autoplay won't pick ${song.title} while you're listening` : `Took back your rating for ${song.title}`;
+      }
+
+      case 'quizStart':
+      case 'quizStop':
+      case 'quizAnswer': {
+        const {quiz} = this.options;
+        if (!quiz) {
+          throw new Error('the quiz isn\'t available');
+        }
+
+        if (action === 'quizStart') {
+          await quiz.start(guild, member, Number(body.rounds));
+          return 'Quiz starting. The music waits until it\'s over';
+        }
+
+        if (action === 'quizStop') {
+          quiz.stop(guild, member.id);
+          return 'Quiz stopped';
+        }
+
+        await quiz.answer(guild, member.id, {id: Number(body.id), round: Number(body.round), choice: Number(body.choice)});
+        return '';
       }
 
       case 'remove': {

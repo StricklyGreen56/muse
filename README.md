@@ -21,7 +21,10 @@ Muse is a **highly-opinionated midwestern self-hosted** Discord music bot **that
 - 🎛️ Bass boost, nightcore, slowed + reverb, 8D, speed and EQ (`/effects`)
 - 🎤 Lyrics that follow along (`/lyrics`), on the dashboard too
 - ✨ AI Mix: describe a mood and get a playlist (`/mix`; needs `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN`, a Workers AI token)
-- ♾️ Autoplay of similar songs when the queue ends (`/autoplay`) and a 24/7 mode (`/247`)
+- 👍 Likes and dislikes on the player card (`/like`, `/dislike`), with a Liked songs list on the dashboard
+- 🤝 Friend Blend: a match score and a shared playlist for two or more people (`/blend`)
+- ❓ Music quiz with clips from your server's own history (`/quiz`)
+- ♾️ Autoplay that follows the last song and what the people in the call like and play (`/autoplay`) and a 24/7 mode (`/247`)
 - ⏩ Seeking within a song/video
 - 💾 Local caching for better performance
 - 📋 No vote-to-skip - this is anarchy, not a democracy

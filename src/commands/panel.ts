@@ -22,6 +22,7 @@ import {moreRows} from '../utils/more-menu.js';
 import {button, buttonRow} from '../utils/ui.js';
 import Config from '../services/config.js';
 import StickyPanels from '../services/sticky-panels.js';
+import {quizChannels} from '../services/quiz.js';
 import path from 'node:path';
 
 const PREFIX = 'pnl';
@@ -72,7 +73,7 @@ export default class implements Command {
         path.join(config.DATA_DIR, 'sticky-panels.json'),
         () => ({...buildControlPanel(), allowedMentions: {parse: []}}),
         (message: Message) => message.author.id === client.user?.id && PANEL_TITLES.has(message.embeds[0]?.title ?? ''),
-        channelId => this.hasPlayerCard(client, channelId),
+        channelId => quizChannels.has(channelId) || this.hasPlayerCard(client, channelId),
       );
     }
   }

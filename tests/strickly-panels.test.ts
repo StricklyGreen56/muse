@@ -126,7 +126,7 @@ describe('control panel', () => {
     const more = click('pnl:more');
     await new Panel({} as never, {} as never).handleComponentInteraction(more.interaction as never);
     expect(more.get()).toMatchObject({ephemeral: true});
-    expect(checkPayload(more.get())).toEqual(['pl:open:list', 'radio:open', 'fx:open', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats', 'wrap:open:server']);
+    expect(checkPayload(more.get())).toEqual(['pl:open:list', 'radio:open', 'fx:open', 'blend:open', 'quiz:open', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats', 'wrap:open:server']);
     const history = new History({} as never);
     const c = click('hist:open:sessions');
     await history.handleComponentInteraction(c.interaction as never);

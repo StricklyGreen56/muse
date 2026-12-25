@@ -155,11 +155,12 @@ describe('live card', () => {
     expectBoundedMessages([card]);
   });
 
-  it('has one row of controls, with previous and next only when there is somewhere to go', () => {
+  it('has the controls and thumbs in one row, with previous and next only when there is somewhere to go', () => {
     const tracks = [makeTrack('https://music.example/1'), makeTrack('https://music.example/2')];
     const row = (overrides: object = {}) => buildSessionMessage(makeSession(tracks), makePlayer(tracks, overrides)).components;
-    expect(row()).toHaveLength(1);
-    expect(row()[0].components.map(button => button.label ?? button.emoji?.name)).toEqual(['⏮️', '⏸️', '⏭️', 'Add song', 'More']);
+    expect(row()).toHaveLength(2);
+    expect(row()[0].components.map(button => button.label ?? button.emoji?.name)).toEqual(['⏮️', '⏸️', '⏭️', '👍', '👎']);
+    expect(row()[1].components.map(button => button.label)).toEqual(['Add song', 'More']);
     expect(row({status: STATUS.PAUSED})[0].components[1]).toMatchObject({custom_id: 'muse-session:session-id:resume:0', emoji: {name: '▶️'}});
     expect(row({canGoForward: () => false})[0].components.map(button => button.disabled)).toEqual([true, false, true, false, false]);
     expect(row()[0].components.filter(button => button.style === ButtonStyle.Primary)).toHaveLength(1);

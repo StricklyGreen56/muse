@@ -94,6 +94,17 @@ export const createPlaylist = async (guildId: string, rawName: string, userId: s
   return requirePlaylist(guildId, id);
 };
 
+/** Adds "(2)", "(3)" and so on when the name is taken. */
+export const createPlaylistWithFreeName = async (guildId: string, wanted: string, userId: string, songs: PlaylistSongInput[]) => {
+  let name = wanted.slice(0, NAME_MAX);
+  // eslint-disable-next-line no-await-in-loop
+  for (let n = 2; await getPlaylist(guildId, name); n++) {
+    name = `${wanted.slice(0, NAME_MAX - 5)} (${n})`;
+  }
+
+  return createPlaylist(guildId, name, userId, songs);
+};
+
 const songRow = (song: PlaylistSongInput, userId: string) => ({
   id: randomUUID(),
   title: song.title.slice(0, 300),

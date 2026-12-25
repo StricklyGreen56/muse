@@ -11,6 +11,9 @@ interface State {
     title: string; artist: string; link: string | null; art: string | null; length: number; position: number;
     paused: boolean; isLive: boolean; rate: number; requestedBy: Person;
   };
+  rating: null | {likes: number; mine: -1 | 0 | 1};
+  onHold: boolean;
+  quizOn: boolean;
   vote: null | {votes: number; needed: number; mine: boolean};
   queue: Array<{position: number; url: string; offset: number; title: string; artist: string; length: number; art: string | null; requestedBy: Person}>;
   queueSize: number;
@@ -41,6 +44,14 @@ interface Status {
   helpers: Array<{name: string; state: string; invite: string | null}>;
   problems: Array<{title: string; reason: string; at: string}>;
 }
+interface LikedSong {query: string; title: string; artist: string; length: number; art: string | null}
+interface BlendPerson {id: string; name: string; plays: number}
+interface Blend {match: number; topArtist: string | null; people: string[]; songs: Array<LikedSong & {from: string[]}>}
+interface Quiz {
+  id: number; phase: 'loading' | 'asking' | 'reveal' | 'over'; round: number; rounds: number; prompt: string; choices: string[];
+  answer: number | null; reveal: string | null; mine: number | null; answered: string[]; secondsLeft: number;
+  scores: Array<{name: string; points: number; gained: number}>; endReason: string;
+}
 interface Station {query: string; name: string; country: string; tags: string[]; bitrate: number; art: string | null}
 interface Wrapped {
   year: number; mine: boolean; plays: number; uniqueSongs: number; sessions: number; minutes: number; skipRate: number;
@@ -59,12 +70,12 @@ interface AlbumDetail {album: SpAlbum | null; tracks: SpTrack[]; spotifyError?: 
 /** A song row anywhere on the page, with where it came from (decides its menu). */
 interface Row {
   query: string; title: string; artist: string; art: string | null; length?: number; sub?: string; col?: string; explicit?: boolean;
-  ctx: 'queue' | 'playlist' | 'history' | 'search' | 'current';
+  ctx: 'queue' | 'playlist' | 'history' | 'search' | 'current' | 'liked';
   position?: number; url?: string; offset?: number; playlistSongId?: string; playing?: boolean; live?: boolean;
 }
 
 type View =
-  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'} | {name: 'status'} | {name: 'party'} | {name: 'mix'}
+  | {name: 'home'} | {name: 'search'} | {name: 'queue'} | {name: 'lyrics'} | {name: 'history'} | {name: 'year'} | {name: 'radio'} | {name: 'status'} | {name: 'party'} | {name: 'mix'} | {name: 'liked'} | {name: 'blend'} | {name: 'quiz'}
   | {name: 'playlist'; id: string} | {name: 'artist'; id: string; sid?: string} | {name: 'session'; id: string} | {name: 'album'; id: string};
 
 // ---------- state ----------
@@ -94,6 +105,12 @@ let radioLoading = false;
 let mixJob: MixJob | null = null;
 let mixPrompt = '';
 let seenReaction = 0;
+let blendPicked: string[] = [];
+let blend: Blend | null = null;
+let blendLoading = false;
+let quiz: Quiz | null = null;
+let quizEnds = 0;
+let dragging = false;
 let discTab: 'Album' | 'Single' | 'Compilation' = 'Album';
 let searching = false;
 let lyrics: Lyrics | null = null;
@@ -194,6 +211,11 @@ const ICON: Record<string, string> = {
   volume: 'M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7',
   down: 'M6 9l6 6 6-6',
   spark: 'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z',
+  like: 'M7 11v9H4v-9zM7 11l4-7c1.6 0 2.4 1.2 2 2.8L12.4 10H18a2 2 0 0 1 2 2.4l-1.3 6a2 2 0 0 1-2 1.6H7',
+  dislike: 'M17 13V4h3v9zM17 13l-4 7c-1.6 0-2.4-1.2-2-2.8l.6-3.2H6a2 2 0 0 1-2-2.4l1.3-6a2 2 0 0 1 2-1.6H17',
+  grip: 'M5 9h14M5 15h14',
+  blend: 'M9 5a7 7 0 1 0 0 14A7 7 0 0 0 9 5zM15 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z',
+  quiz: 'M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.2-1.5 2.4M12 18h.01',
   party: 'M4 20l5-13 8 8zM14 4v2M19 9h2M17 6l2-2',
   sliders: 'M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4M16 4v4M8 10v4M14 16v4',
   radio: 'M4 9h16v11H4zM7 9l10-5M15 14.5h.01M7 13h4M7 16h4',
@@ -237,6 +259,10 @@ const act = async (body: Record<string, unknown>, {quiet = false} = {}) => {
       if (view.name === 'playlist' && body.action !== 'plDelete') {
         await openView(view, {keepScroll: true});
       }
+    }
+
+    if (body.action === 'rate' && view.name === 'liked') {
+      await openView(view, {keepScroll: true});
     }
 
     renderAll();
@@ -438,6 +464,13 @@ function songMenu(row: Row): MenuItem[] {
       {label: 'Show lyrics', run: () => openView({name: 'lyrics'})},
       {label: 'Sound and modes', run: soundDialog},
     );
+  } else if (row.ctx === 'queue' && state?.me.inBotChannel) {
+    const index = (row.position ?? 1) - 1;
+    items.push(
+      {label: 'Play next', run: () => moveInQueue(index, 0)},
+      {label: 'Move to the end', run: () => moveInQueue(index, (state?.queue.length ?? 1) - 1)},
+      {label: 'Add to queue again', run: () => act({action: 'add', query: row.query})},
+    );
   } else {
     if (row.ctx !== 'queue') {
       items.push({label: 'Play now', run: () => act({action: 'playNow', query: row.query})});
@@ -446,6 +479,18 @@ function songMenu(row: Row): MenuItem[] {
     items.push(
       {label: 'Play next', run: () => act({action: 'add', query: row.query, playNext: true})},
       {label: 'Add to queue', run: () => act({action: 'add', query: row.query})},
+    );
+  }
+
+  const mine = row.ctx === 'current' ? state?.rating?.mine ?? 0 : row.ctx === 'liked' ? 1 : 0;
+  if (!row.live && /^https?:/.test(row.query)) {
+    const song = {query: row.query, title: row.title, artist: row.artist, length: row.length ?? 0};
+    const rate = (value: number) => () => act({action: 'rate', value, ...(row.ctx === 'current' ? {} : {song})});
+    items.push(
+      {label: '', sep: true},
+      {label: mine === 1 ? 'Take back your like' : 'Like', run: rate(mine === 1 ? 0 : 1)},
+      {label: mine === -1 ? 'Take back your dislike' : 'Dislike', run: rate(mine === -1 ? 0 : -1)},
+      {label: '', sep: true},
     );
   }
 
@@ -606,12 +651,151 @@ const playingQuery = (query: string) => {
   return Boolean(id && (state?.currentKey ?? '').includes(`|${id}|`));
 };
 
-function trackList(rows: Row[], {numbered = true, colTitle = 'Added by'} = {}) {
-  const list = el('div', {class: 'tracks', role: 'list'}, el('div', {class: 'thead'}, el('span', {style: 'text-align:right'}, '#'), el('span', {}, 'Title'), el('span', {}, colTitle), el('span', {style: 'text-align:right'}, 'Time'), el('span', {})));
+const queueRef = (song: State['queue'][number]) => ({position: song.position, url: song.url, offset: song.offset});
+
+/** Moves a queued song to another place (both counted from 0) and shows it right away. */
+async function moveInQueue(from: number, to: number) {
+  const before = state?.queue ?? [];
+  const song = before[from];
+  if (!state || !song || from === to || !before[to]) {
+    return;
+  }
+
+  const queue = before.filter(item => item !== song);
+  const after = to === 0 ? null : queueRef(queue[to - 1]);
+  queue.splice(to, 0, song);
+  state = {...state, queue: queue.map((item, index) => ({...item, position: index + 1}))};
+  renderAll();
+  if (!await act({action: 'move', song: queueRef(song), after}, {quiet: true})) {
+    state = {...state, queue: before};
+    renderAll();
+  }
+}
+
+/** Lets rows be dragged to a new place: anywhere on the row with a mouse, by the handle with a finger. */
+function makeSortable(list: HTMLElement, onMove: (from: number, to: number) => unknown) {
+  list.classList.add('sortable');
+  list.addEventListener('dragstart', event => event.preventDefault());
+  list.addEventListener('pointerdown', event => {
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('.trow');
+    if (!row || dragging || event.button !== 0 || target.closest('.more') || (event.pointerType !== 'mouse' && !target.closest('.grip'))) {
+      return;
+    }
+
+    const rows = [...list.querySelectorAll<HTMLElement>('.trow')];
+    const from = rows.indexOf(row);
+    const height = row.offsetHeight;
+    const scroller = regions.mainScroll;
+    const startTop = scroller.scrollTop;
+    let to = from;
+    let y = event.clientY;
+    let frame = 0;
+
+    const place = () => {
+      const moved = (y - event.clientY) + (scroller.scrollTop - startTop);
+      const limited = Math.max(-from * height, Math.min((rows.length - 1 - from) * height, moved));
+      to = from + Math.round(limited / height);
+      rows.forEach((other, index) => {
+        const shift = index > from && index <= to ? -height : index < from && index >= to ? height : 0;
+        other.style.transform = other === row ? `translateY(${limited}px)` : shift ? `translateY(${shift}px)` : '';
+      });
+    };
+
+    // Scrolls along when the row is held near the top or bottom.
+    const follow = () => {
+      const box = scroller.getBoundingClientRect();
+      const speed = y < box.top + 60 ? -8 : y > box.bottom - 60 ? 8 : 0;
+      if (speed) {
+        scroller.scrollTop += speed;
+        place();
+      }
+
+      frame = window.requestAnimationFrame(follow);
+    };
+
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== event.pointerId) {
+        return;
+      }
+
+      y = next.clientY;
+      if (!dragging) {
+        if (Math.abs(y - event.clientY) < 5) {
+          return;
+        }
+
+        dragging = true;
+        closeMenus();
+        list.classList.add('sorting');
+        row.classList.add('dragging');
+        frame = window.requestAnimationFrame(follow);
+      }
+
+      place();
+    };
+
+    const finish = (last: Event) => {
+      if (last instanceof PointerEvent && last.pointerId !== event.pointerId) {
+        return;
+      }
+
+      if (last instanceof KeyboardEvent && last.key !== 'Escape') {
+        return;
+      }
+
+      window.removeEventListener('pointermove', move);
+      for (const type of ['pointerup', 'pointercancel', 'keydown']) {
+        window.removeEventListener(type, finish);
+      }
+
+      window.cancelAnimationFrame(frame);
+      if (!dragging) {
+        return;
+      }
+
+      dragging = false;
+      list.classList.remove('sorting');
+      rows.forEach(other => {
+        other.style.transform = '';
+        other.classList.remove('dragging');
+      });
+      if (last.type === 'pointerup' && to !== from) {
+        onMove(from, to);
+      } else {
+        renderAll();
+      }
+    };
+
+    window.addEventListener('pointermove', move);
+    for (const type of ['pointerup', 'pointercancel', 'keydown']) {
+      window.addEventListener(type, finish);
+    }
+  });
+  list.addEventListener('keydown', event => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('.trow');
+    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+    if (!row || !event.altKey || !step) {
+      return;
+    }
+
+    event.preventDefault();
+    const from = [...list.querySelectorAll('.trow')].indexOf(row);
+    onMove(from, from + step);
+    document.querySelectorAll<HTMLElement>('.sortable .trow')[from + step]?.focus();
+  });
+}
+
+function trackList(rows: Row[], {numbered = true, colTitle = 'Added by', onMove}: {numbered?: boolean; colTitle?: string; onMove?: (from: number, to: number) => unknown} = {}) {
+  const list = el('div', {class: 'tracks', role: 'list'}, el('div', {class: 'thead'}, el('span', {style: 'text-align:right'}, '#'), el('span', {}, 'Title'), el('span', {}, colTitle), el('span', {style: 'text-align:right'}, 'Time'), onMove ? el('span', {}) : null, el('span', {})));
+  if (onMove) {
+    makeSortable(list, onMove);
+  }
+
   rows.forEach((row, index) => {
     const line = el('div', {
       class: `trow${row.playing ? ' playing' : ''}`, role: 'listitem', tabindex: 0,
-      title: row.ctx === 'queue' || row.ctx === 'current' ? 'Right-click for options' : 'Double-click to play now · right-click for more',
+      title: onMove ? 'Drag to reorder · right-click for more' : row.ctx === 'queue' || row.ctx === 'current' ? 'Right-click for options' : 'Double-click to play now · right-click for more',
     });
     const open = (event: MouseEvent | KeyboardEvent, x?: number, y?: number) => {
       event.preventDefault();
@@ -637,6 +821,7 @@ function trackList(rows: Row[], {numbered = true, colTitle = 'Added by'} = {}) {
       el('div', {class: 't-main'}, img(row.art, 't-art'), el('div', {class: 't-text'}, el('span', {class: 't-title'}, row.title), el('span', {class: 't-sub'}, row.explicit ? el('span', {class: 'explicit', title: 'Explicit'}, 'E') : null, row.sub ?? row.artist))),
       el('span', {class: 't-col'}, row.col ?? ''),
       el('span', {class: 't-time'}, row.length ? time(row.length) : ''),
+      ...(onMove ? [el('span', {class: 'grip', 'aria-hidden': 'true'}, svg('grip'))] : []),
       el('button', {class: 'icon more', 'aria-label': `More options for ${row.title}`, onclick: (event: MouseEvent) => open(event)}, svg('more')),
     );
     list.append(line);
@@ -691,6 +876,16 @@ async function openView(next: View, {keepScroll = false} = {}) {
       detail = await api<HistorySong[]>(g(`/api/session?id=${encodeURIComponent(next.id)}`));
     } else if (next.name === 'history') {
       detail = await api<HistorySong[]>(g('/api/history?limit=200'));
+    } else if (next.name === 'liked') {
+      detail = await api<LikedSong[]>(g('/api/liked'));
+    } else if (next.name === 'blend') {
+      detail = await api<BlendPerson[]>(g('/api/people'));
+      if (blendPicked.length === 0 && state && (detail as BlendPerson[]).some(person => person.id === state!.me.id)) {
+        blendPicked = [state.me.id];
+      }
+    } else if (next.name === 'quiz') {
+      detail = null;
+      await loadQuiz();
     } else if (next.name === 'status') {
       detail = await api<Status>(g('/api/status'));
     } else if (next.name === 'year') {
@@ -748,6 +943,9 @@ function renderMain(): Node[] {
     case 'status': return statusView();
     case 'party': return partyView();
     case 'mix': return mixView();
+    case 'liked': return likedView();
+    case 'blend': return blendView();
+    case 'quiz': return quizView();
     default: return homeView();
   }
 }
@@ -788,7 +986,7 @@ function queueView(): Node[] {
     row ? trackList([row], {numbered: false, colTitle: 'Requested by'}) : el('p', {class: 'empty'}, 'Nothing playing.'),
     el('div', {style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap'}, el('h2', {}, `Up next · ${plural(state?.queueSize ?? 0, 'song')}`),
       state?.queueSize ? el('button', {class: 'pill', onclick: () => newPlaylistDialog([], true)}, 'Save queue as playlist') : null),
-    queueRows().length ? trackList(queueRows(), {colTitle: 'Requested by'}) : el('p', {class: 'empty'}, 'The queue is empty. Add songs from search, history or a playlist.'),
+    queueRows().length ? trackList(queueRows(), {colTitle: 'Requested by', onMove: state?.me.inBotChannel && queueRows().length > 1 ? moveInQueue : undefined}) : el('p', {class: 'empty'}, 'The queue is empty. Add songs from search, history or a playlist.'),
     state?.elsewhere.length ? el('h2', {}, 'Playing in other channels') : null,
     ...(state?.elsewhere ?? []).map(other => el('p', {class: 'muted', style: 'margin:0'}, `${other.channel}: ${other.title}`)),
     state?.elsewhere.length ? el('p', {class: 'credit'}, 'Join a voice channel to see and control the music there.') : null)];
@@ -949,6 +1147,111 @@ function mixView(): Node[] {
     ]),
     el('div', {class: 'section'}, trackList(songs.map(song => ({...song, ctx: 'search' as const})), {colTitle: ''})),
   ] : [])];
+}
+
+function likedView(): Node[] {
+  const songs = (detail as LikedSong[] | null) ?? [];
+  const rows: Row[] = songs.map(song => ({...song, ctx: 'liked', playing: playingQuery(song.query)}));
+  return [
+    hero('Playlist', 'Liked songs', `${plural(songs.length, 'song')} · only you see this list`, mosaic(songs.map(song => song.art), 'Liked songs')),
+    playActions(() => songs.map(song => song.query), songs.length ? [el('button', {class: 'pill outline', onclick: () => newPlaylistDialog(songs, false, 'Liked songs')}, 'Save as playlist')] : []),
+    el('div', {class: 'section'}, rows.length ? trackList(rows, {colTitle: ''}) : el('p', {class: 'empty'}, 'Press the thumbs up on a song and it shows up here. Autoplay uses your likes too.')),
+  ];
+}
+
+async function makeBlend() {
+  blendLoading = true;
+  renderAll();
+  try {
+    blend = await api<Blend>(g(`/api/blend?people=${blendPicked.join(',')}`));
+  } catch (error: unknown) {
+    toast(`🚫 ${(error as Error).message}`);
+  }
+
+  blendLoading = false;
+  renderAll();
+}
+
+function blendView(): Node[] {
+  const people = (detail as BlendPerson[] | null) ?? [];
+  const from = (names: string[]) => (blend && names.length === blend.people.length ? (names.length === 2 ? 'Both' : 'Everyone') : names.join(', '));
+  return [el('div', {class: 'section'},
+    el('h2', {style: 'font-size:28px'}, 'Blend'),
+    el('p', {class: 'muted', style: 'margin:0 0 14px'}, 'Pick two or more people for a match score and a playlist: songs you share, plus favorites to introduce to each other.'),
+    people.length < 2 ? el('p', {class: 'empty'}, 'A blend needs at least two people who have added songs here.') : el('div', {class: 'chips'}, ...people.map(person => {
+      const on = blendPicked.includes(person.id);
+      return el('button', {class: `pill${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', title: `${plural(person.plays, 'song')} added`, onclick: () => {
+        if (!on && blendPicked.length >= 8) {
+          toast('Up to 8 people fit in a blend');
+          return;
+        }
+
+        blendPicked = on ? blendPicked.filter(id => id !== person.id) : [...blendPicked, person.id];
+        renderAll();
+      }}, person.name);
+    })),
+    people.length < 2 ? null : el('button', {class: 'pill on', style: 'margin-top:16px', disabled: blendPicked.length < 2 || blendLoading, onclick: makeBlend}, svg('blend', 16), blendLoading ? 'Blending…' : 'Make a blend')),
+  ...(blend && !blendLoading ? [
+    hero(`${blend.match}% match`, blend.people.join(' + '), blend.topArtist ? `You agree most on ${blend.topArtist}` : 'No artists in common yet, so these are all introductions', mosaic(blend.songs.map(song => song.art), blend.people.join(' '))),
+    playActions(() => blend!.songs.map(song => song.query), [
+      el('button', {class: 'pill outline', onclick: () => newPlaylistDialog(blend!.songs, false, blend!.people.join(' + ').slice(0, 50))}, 'Save as playlist'),
+    ]),
+    el('div', {class: 'section'}, trackList(blend.songs.map(song => ({...song, ctx: 'search' as const, col: from(song.from), playing: playingQuery(song.query)})), {colTitle: 'From'})),
+  ] : [])];
+}
+
+async function loadQuiz() {
+  quiz = await api<Quiz | null>(g('/api/quiz')).catch(() => quiz);
+  quizEnds = Date.now() + ((quiz?.secondsLeft ?? 0) * 1000);
+}
+
+const quizAct = async (body: Record<string, unknown>) => {
+  await act(body, {quiet: body.action !== 'quizStart'});
+  await loadQuiz();
+  renderAll();
+};
+
+let quizPolling = false;
+window.setInterval(async () => {
+  if (view.name !== 'quiz' || document.hidden || quizPolling) {
+    return;
+  }
+
+  quizPolling = true;
+  await loadQuiz();
+  quizPolling = false;
+  renderAll();
+}, 1000);
+
+function quizView(): Node[] {
+  const q = quiz;
+  const can = Boolean(state?.me.inBotChannel);
+  const title = el('h2', {style: 'font-size:28px'}, 'Music quiz');
+  const board = q?.scores.length ? el('div', {class: 'quiz-board'}, ...q.scores.map((person, index) => el('p', {class: 'status-line'}, el('b', {}, `${index + 1}. ${person.name}`), el('span', {class: 'muted'}, plural(person.points, 'point')), q.phase === 'reveal' && person.gained ? el('span', {class: 'quiz-gain'}, `+${person.gained}`) : null))) : null;
+  if (!q || q.phase === 'over') {
+    const [first] = q?.scores ?? [];
+    const winners = (q?.scores ?? []).filter(person => person.points === first?.points).map(person => person.name);
+    return [el('div', {class: 'section'}, title,
+      q ? el('h2', {}, first ? `🏆 ${winners.join(' and ')} ${winners.length > 1 ? 'tied' : 'won'} with ${plural(first.points, 'point')}` : 'Quiz over, nobody scored') : null,
+      q?.endReason ? el('p', {class: 'muted'}, q.endReason) : null,
+      board,
+      el('p', {class: 'muted', style: 'margin:0 0 14px'}, 'I play clips of songs you\'ve added here, and everyone in the voice channel races to name them, here or in Discord. The first right answer gets 3 points, the second 2, everyone else 1. Your queue waits and goes on afterwards.'),
+      el('div', {class: 'chips'}, ...[5, 10, 15].map(rounds => el('button', {class: `pill${rounds === 10 ? ' on' : ''}`, disabled: !state?.me.inVoice, onclick: async () => quizAct({action: 'quizStart', rounds})}, `Play ${rounds} songs`))),
+      state?.me.inVoice ? null : el('p', {class: 'muted'}, 'Join a voice channel to start one.'))];
+  }
+
+  return [el('div', {class: 'section'},
+    el('div', {style: 'display:flex;align-items:center;justify-content:space-between;gap:8px'}, title, el('button', {class: 'pill', disabled: !can, onclick: async () => quizAct({action: 'quizStop'})}, 'Stop quiz')),
+    q.phase === 'loading' ? el('p', {class: 'empty', role: 'status'}, 'Get ready. The first song is loading…') : el('div', {class: 'quiz'},
+      el('div', {class: 'muted'}, `Song ${q.round} of ${q.rounds} · `, el('span', {id: 'quiz-time'}, '')),
+      el('div', {class: 'quiz-prompt', role: 'status'}, q.phase === 'reveal' ? q.reveal : q.prompt),
+      el('div', {class: 'quiz-choices'}, ...q.choices.map((choice, index) => el('button', {
+        class: `quiz-choice${index === q.answer ? ' is-right' : q.answer !== null && index === q.mine ? ' is-wrong' : index === q.mine ? ' is-mine' : ''}`,
+        disabled: !can || q.phase !== 'asking' || q.mine !== null, 'aria-pressed': index === q.mine ? 'true' : 'false',
+        onclick: async () => quizAct({action: 'quizAnswer', id: q.id, round: q.round, choice: index}),
+      }, choice))),
+      el('p', {class: 'muted', style: 'margin:0'}, !can ? 'Join the voice channel to play.' : q.answered.length ? `Locked in: ${q.answered.join(', ')}` : 'Nobody has answered yet.')),
+    board)];
 }
 
 function statusView(): Node[] {
@@ -1328,6 +1631,7 @@ function renderSide(): Child[] {
   let items: Node[] = [];
   if (libTab === 'playlists') {
     items = [
+      match('Liked songs') ? item('Liked songs', 'Songs you gave a thumbs up', tile('Liked songs'), view.name === 'liked', () => openView({name: 'liked'})) : null,
       match('Recently played') ? item('Recently played', 'History', tile('Recently played', recent[0]?.art), view.name === 'history', () => openView({name: 'history'})) : null,
       ...playlists.filter(p => match(p.name)).map(p => item(p.name, `Playlist · ${p.by} · ${plural(p.songCount, 'song')}`, tile(p.name), view.name === 'playlist' && view.id === p.id, () => openView({name: 'playlist', id: p.id}), (e: MouseEvent) => {
         e.preventDefault();
@@ -1380,7 +1684,9 @@ function renderSide(): Child[] {
       el('button', {class: `pill${view.name === 'year' ? ' on' : ''}`, onclick: () => openView({name: 'year'})}, 'Wrapped'),
       el('button', {class: `pill${view.name === 'radio' ? ' on' : ''}`, onclick: () => openView({name: 'radio'})}, svg('radio', 16), 'Radio'),
       state?.aiMix ? el('button', {class: `pill${view.name === 'mix' ? ' on' : ''}`, onclick: () => openView({name: 'mix'})}, svg('spark', 16), 'AI Mix') : null,
-      el('button', {class: `pill${view.name === 'party' ? ' on' : ''}`, onclick: () => openView({name: 'party'})}, svg('party', 16), 'Party')),
+      el('button', {class: `pill${view.name === 'party' ? ' on' : ''}`, onclick: () => openView({name: 'party'})}, svg('party', 16), 'Party'),
+      el('button', {class: `pill${view.name === 'blend' ? ' on' : ''}`, onclick: () => openView({name: 'blend'})}, svg('blend', 16), 'Blend'),
+      el('button', {class: `pill${view.name === 'quiz' ? ' on' : ''}`, onclick: () => openView({name: 'quiz'})}, svg('quiz', 16), 'Quiz')),
     otherGuilds.length > 1 ? el('select', {class: 'side-search', 'aria-label': 'Server', onchange: (e: Event) => {
       try {
         window.localStorage.setItem('guild', (e.target as HTMLSelectElement).value);
@@ -1404,6 +1710,17 @@ function renderSide(): Child[] {
   ];
 }
 
+/** Thumbs for the current song. */
+function rateButtons(which: Array<'like' | 'dislike'> = ['like', 'dislike']): Node[] {
+  const rating = state?.rating;
+  return rating ? which.map(name => {
+    const value = name === 'like' ? 1 : -1;
+    const on = rating.mine === value;
+    const label = on ? `Take back your ${name}` : name === 'like' ? `Like${rating.likes ? ` (${rating.likes} so far)` : ''}` : 'Dislike: autoplay will avoid it';
+    return iconButton(name, label, () => act({action: 'rate', value: on ? 0 : value}), {on, fill: on});
+  }) : [];
+}
+
 function renderRight(): Node[] {
   const current = state?.current;
   if (!current) {
@@ -1417,10 +1734,10 @@ function renderRight(): Node[] {
     img(current.art, 'np-art'),
     el('div', {style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:8px'},
       el('div', {style: 'min-width:0'}, el('div', {class: 'np-title'}, current.title), el('div', {class: 'muted'}, `${current.artist} · queued by ${current.requestedBy.name}`)),
-      iconButton('more', 'Song options', event => {
+      el('div', {style: 'display:flex;flex:none'}, ...rateButtons(), iconButton('more', 'Song options', event => {
         const r = anchor(event);
         showMenu(songMenu(currentRow()!), r.left - 200, r.bottom + 4, current.title);
-      })),
+      }))),
     card,
     state?.voice ? el('div', {}, el('b', {}, `${state.voice.listeners.length} ${state.voice.listeners.length === 1 ? 'person' : 'people'} listening`), el('div', {class: 'people', style: 'margin-top:8px'}, ...state.voice.listeners.map(p => el('span', {class: 'person'}, img(p.avatar, ''), p.name)))) : null,
     state && state.queueSize > 0 ? el('div', {}, el('b', {}, 'Next in queue'), el('div', {style: 'margin:6px 0'}, ...queueRows().slice(0, 3).map(row => el('div', {class: 'lib-item', style: 'cursor:default'}, tile(row.title, row.art), el('div', {class: 'lib-text'}, el('span', {class: 'lib-name', style: 'font-size:14px'}, row.title), el('span', {class: 'lib-meta'}, row.artist))))),
@@ -1454,6 +1771,7 @@ function renderBar(): Node[] {
     }},
     current ? img(current.art, '') : null,
     current ? el('div', {class: 'lib-text'}, el('span', {class: 'lib-name', style: 'font-size:14px'}, current.title), el('span', {class: 'lib-meta'}, current.artist)) : el('span', {class: 'muted'}, s?.me.inVoice ? 'Nothing playing' : 'Join a voice channel to start'),
+    ...(current ? rateButtons(['like']) : []),
     current ? el('button', {class: 'pill outline vote', disabled: !can, title: notInVoice, 'aria-pressed': s?.vote?.mine ? 'true' : 'false', onclick: async (e: Event) => {
       e.stopPropagation();
       await act({action: 'voteskip'});
@@ -1510,7 +1828,9 @@ function renderFullPlayer(): Node[] {
       el('b', {style: 'font-size:13px'}, state?.voice ? `Playing in ${state.voice.name}` : 'Now playing'),
       iconButton('more', 'Song options', () => showSheet(songMenu(currentRow()!), current.title))),
     img(current.art, 'np-art'),
-    el('div', {}, el('div', {class: 'np-title'}, current.title), el('div', {style: 'color:#dfe1e5'}, `${current.artist} · queued by ${current.requestedBy.name}`)),
+    el('div', {style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:8px'},
+      el('div', {style: 'min-width:0'}, el('div', {class: 'np-title'}, current.title), el('div', {style: 'color:#dfe1e5'}, `${current.artist} · queued by ${current.requestedBy.name}`)),
+      el('div', {style: 'display:flex;flex:none'}, ...rateButtons())),
     el('div', {class: 'seek', style: 'color:#dfe1e5'}, el('span', {id: 'elapsed-full'}, '0:00'), seekFull, el('span', {}, current.isLive ? 'LIVE' : time(current.length))),
     el('div', {style: 'display:flex;align-items:center;justify-content:space-around'},
       iconButton('prev', 'Previous song', () => act({action: 'previous'}, {quiet: true}), {fill: true, disabled: !can || !state?.canGoBack}),
@@ -1536,11 +1856,14 @@ function renderAll() {
   applyAccent(state.current?.art ?? null);
   regions.app.classList.toggle('show-library', mobileLibrary);
   const s = state;
-  const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), else: s.elsewhere, qs: s.queueSize, loop: s.loop, vol: s.volume, fx: s.effectsLabel, eq: s.effects, auto: s.autoplay, stay: s.stay, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
+  const dynamic = JSON.stringify({cur: s.current ? {...s.current, position: 0} : null, vote: s.vote, voice: s.voice, me: s.me, q: s.queue.map(q => q.url + q.position), else: s.elsewhere, qs: s.queueSize, loop: s.loop, vol: s.volume, fx: s.effectsLabel, eq: s.effects, auto: s.autoplay, stay: s.stay, rate: s.rating, hold: s.onHold, back: s.canGoBack, key: s.currentKey, lyr: lyrics?.key ?? null, pls: playlists.length});
   replaceIfChanged('side', regions.side, JSON.stringify([libTab, libFilter, playlists, artists.map(a => a.name + a.plays), sessions.map(x => x.id), recent.map(r => r.key), view]), renderSide);
   // Pages that show live data rebuild when it changes; the rest only when their own data does.
   const live = ['home', 'queue', 'lyrics', 'party'].includes(view.name) ? dynamic : JSON.stringify([s.currentKey, s.me.inBotChannel]);
-  replaceIfChanged('main', regions.mainScroll, JSON.stringify([view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, radio.stations.map(x => x.query), radio.genres.length, radioQuery, radioGenre, radioLoading, mixJob, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
+  if (!dragging) { // Rebuilding the page would drop the song being dragged.
+    replaceIfChanged('main', regions.mainScroll, JSON.stringify([blendPicked, blend, blendLoading, view.name === 'quiz' ? {...quiz, secondsLeft: 0, inVoice: s.me.inVoice} : null, view, detail, searchHits, searchSpotify, searching, searchQuery, topExpanded, discTab, radio.stations.map(x => x.query), radio.genres.length, radioQuery, radioGenre, radioLoading, mixJob, playlists, recent.map(r => r.key), topSongs.map(r => r.key), live, lyrics?.key ?? null]), renderMain);
+  }
+
   replaceIfChanged('right', regions.right, dynamic, renderRight);
   replaceIfChanged('bar', regions.bar, JSON.stringify([dynamic, view.name]), renderBar);
   replaceIfChanged('tabbar', regions.tabbar, JSON.stringify([view.name, mobileLibrary]), renderTabbar);
@@ -1616,6 +1939,12 @@ function tick() {
     if (range && !(seeking && id === 'seek') && document.activeElement !== range) {
       range.value = String(Math.floor(shown));
     }
+  }
+
+  const quizTime = document.getElementById('quiz-time');
+  if (quizTime) {
+    const seconds = Math.max(0, Math.ceil((quizEnds - Date.now()) / 1000));
+    quizTime.textContent = quiz?.phase === 'reveal' ? (quiz.round === quiz.rounds ? 'last one' : seconds ? `next in ${seconds}` : 'next one is loading') : plural(seconds, 'second');
   }
 
   if (!lyrics?.synced || lyrics.key !== state?.currentKey) {
@@ -1734,6 +2063,10 @@ async function poll() {
 
         lastImportId = next.importStatus.id;
       }
+    }
+
+    if (next.quizOn && state && !state.quizOn && view.name !== 'quiz') {
+      toast('A music quiz is starting. Open Quiz to play');
     }
 
     state = next;

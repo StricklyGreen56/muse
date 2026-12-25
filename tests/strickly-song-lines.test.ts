@@ -177,7 +177,7 @@ describe('song lines', () => {
   });
 
   it('uses the logos once the app has them, adding only the missing ones', async () => {
-    const rest = {get: vi.fn(async () => ({items: [{id: '1', name: 'song_youtube'}, ...['previous', 'next', 'pause', 'play', 'add'].map(name => ({id: name, name: `song_${name}`}))]})), post: vi.fn(async () => ({id: '2'}))};
+    const rest = {get: vi.fn(async () => ({items: [{id: '1', name: 'song_youtube'}, ...['previous', 'next', 'pause', 'play', 'add', 'like', 'dislike'].map(name => ({id: name, name: `song_${name}`}))]})), post: vi.fn(async () => ({id: '2'}))};
     await loadSongIcons(rest as never, 'app');
     expect(rest.post).toHaveBeenCalledOnce();
     expect(rest.post).toHaveBeenCalledWith('/applications/app/emojis', {body: {name: 'song_spotify', image: expect.stringMatching(/^data:image\/png;base64,iVBOR/)}});

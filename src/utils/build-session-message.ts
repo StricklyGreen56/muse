@@ -5,6 +5,7 @@ import type {ListeningSessionEntry, ListeningSessionRecord} from '../services/li
 import {buildNowPlayingEmbed, buildQueueEmbed} from './build-embed.js';
 import {truncate} from './string.js';
 import {isDiscordAttachment} from './discord-attachments.js';
+import {likeCount, rateButtonId} from './ratings.js';
 import {moreRows} from './more-menu.js';
 import {buttonIcon, songIcon} from './song-icons.js';
 import {songName, spotifyMatch} from './spotify-links.js';
@@ -157,19 +158,32 @@ const iconButton = (session: ListeningSessionRecord, action: 'previous' | 'pause
   return {...rest, emoji: buttonIcon(action)};
 };
 
+/** 👍 and 👎 for the song on the card. The number says how many people like it. */
+const rateButton = (player: Player, value: 'up' | 'down'): SessionButton => {
+  const song = player.getCurrent()!;
+  const count = value === 'up' ? likeCount(player.guildId, song) : 0;
+  return {
+    type: 2, custom_id: rateButtonId(value, song), ...(count > 0 ? {label: String(count)} : {}),
+    emoji: buttonIcon(value === 'up' ? 'like' : 'dislike'), style: ButtonStyle.Secondary, disabled: song.isLive,
+  };
+};
+
 /** One small card with the few controls everyone needs; the rest is under More. */
 export const buildSessionMessages = (session: ListeningSessionRecord, player?: Player): SessionMessagePayload[] => {
   if (session.endedAt || !player?.getCurrent()) {
     return [buildRecap(session)];
   }
 
-  return [message(buildNowPlayingEmbed(player), [row(
-    iconButton(session, 'previous', {disabled: !player.canGoBack()}),
-    iconButton(session, player.status === STATUS.PAUSED ? 'play' : 'pause', {style: ButtonStyle.Primary}),
-    iconButton(session, 'next', {disabled: !player.canGoForward(1)}),
-    panelButton('pnl:play', 'Add song'),
-    button(session, 'more', 'More'),
-  )])];
+  return [message(buildNowPlayingEmbed(player), [
+    row(
+      iconButton(session, 'previous', {disabled: !player.canGoBack()}),
+      iconButton(session, player.status === STATUS.PAUSED ? 'play' : 'pause', {style: ButtonStyle.Primary}),
+      iconButton(session, 'next', {disabled: !player.canGoForward(1)}),
+      rateButton(player, 'up'),
+      rateButton(player, 'down'),
+    ),
+    row(panelButton('pnl:play', 'Add song'), button(session, 'more', 'More')),
+  ])];
 };
 
 export const buildSessionMessage = (session: ListeningSessionRecord, player?: Player): SessionMessagePayload => buildSessionMessages(session, player)[0];

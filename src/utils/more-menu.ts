@@ -7,12 +7,14 @@ export const moreRows = (): UiRow[] => [
     button('pl:open:list', {label: 'Playlists'}),
     button('radio:open', {label: 'Radio'}),
     button('fx:open', {label: 'Sound'}),
-    ...(aiMixReady() ? [button('mix:open', {label: 'AI Mix'})] : []),
+    button('blend:open', {label: 'Blend'}),
+    button('quiz:open', {label: 'Quiz'}),
   ),
   buttonRow(
     button('hist:open:songs', {label: 'History'}),
     button('hist:open:sessions', {label: 'Sessions'}),
     button('hist:open:stats', {label: 'Stats'}),
     button('wrap:open:server', {label: 'Wrapped'}),
+    ...(aiMixReady() ? [button('mix:open', {label: 'AI Mix'})] : []),
   ),
 ];
