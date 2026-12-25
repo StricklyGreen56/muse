@@ -172,8 +172,8 @@ export default class AddQueryToQueue {
     const responseContent = (publicationWarning = '') => {
       const suffix = `${didSkipCurrentTrack ? ' and current track skipped' : ''}${extraMsg}${publicationWarning}`;
       return newSongs.length === 1
-        ? formatSongReply(title, 'u betcha, **', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue${suffix}`)
-        : formatSongReply(title, 'u betcha, **', `** and ${newSongs.length - 1} other songs were added to the queue${suffix}`);
+        ? formatSongReply(title, '➕ **', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue${suffix}`)
+        : formatSongReply(title, '➕ **', `** and ${newSongs.length - 1} other songs were added to the queue${suffix}`);
     };
 
     const receipt = interaction.editReply({content: responseContent(), allowedMentions: {parse: []}});
@@ -265,8 +265,8 @@ export default class AddQueryToQueue {
     const title = escapeMarkdown(newSongs[0].title);
     const name = escapeMarkdown(await resolveName(guild, member.id));
     const content = newSongs.length === 1
-      ? formatSongReply(title, 'u betcha, **', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue by ${name} from the dashboard`)
-      : formatSongReply(title, 'u betcha, **', `** and ${newSongs.length - 1} other songs were added by ${name} from the dashboard`);
+      ? formatSongReply(title, '➕ **', `** added${addToFrontOfQueue ? ' to the front' : ''} by ${name}`)
+      : formatSongReply(title, '➕ **', `** and ${newSongs.length - 1} other songs added by ${name}`);
     const receipt = channel.send({content, allowedMentions: {parse: []}});
     await this.sessionPlayer.attachToReply(player, channel, receipt).catch(() => {
       console.warn(`Could not publish the session player for guild ${guild.id}.`);

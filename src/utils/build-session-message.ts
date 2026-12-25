@@ -6,6 +6,9 @@ import type {ListeningSessionEntry, ListeningSessionRecord} from '../services/li
 import {buildQueueEmbed} from './build-embed.js';
 import {truncate} from './string.js';
 import {isDiscordAttachment} from './discord-attachments.js';
+import {cleanArtistName, cleanTitle} from './lyrics.js';
+import {songIcon} from './song-icons.js';
+import {spotifyMatch} from './spotify-links.js';
 
 export const SESSION_BUTTON_PREFIX = 'muse-session:';
 const MAX_DESCRIPTION_LENGTH = 4096;
@@ -41,7 +44,7 @@ type Track = {title: string; url: string; source: string | MediaSource; offset: 
 /** Display URLs are bounded independently of the original playback source. */
 const trackLink = (track: Track, titleLimit = 120): string => {
   const title = escapeMarkdown(truncate(track.title.replace(/[\r\n\t]/g, ' ').trim() || 'Untitled track', titleLimit));
-  let {url} = track;
+  let url = spotifyMatch(track)?.url ?? track.url;
   if (track.source === 'Youtube' || track.source === MediaSource.Youtube) {
     if (/^[\w-]{11}$/.test(url)) {
       url = `https://www.youtube.com/watch?v=${url}${track.offset > 0 ? `&t=${Math.floor(track.offset)}` : ''}`;
@@ -64,6 +67,28 @@ const trackLink = (track: Track, titleLimit = 120): string => {
     return title;
   }
 };
+
+/** "Song by Artist", linked. YouTube titles that already read "Artist - Song" stay as they are. */
+const songAndArtist = (track: Track & {artist: string}): string => {
+  const match = spotifyMatch(track);
+  const title = match?.title ?? (cleanTitle(track.title) || track.title);
+  const artist = match?.artist ?? cleanArtistName(track.artist);
+  const isNamed = artist && !/^https?:/.test(artist) && !isDiscordAttachment(track.url) && (match ?? !/\s[-–—]\s/.test(title));
+  // The link belongs to the original title, so work it out from that.
+  const url = /\]\((.+)\)$/.exec(trackLink(track))?.[1];
+  const name = escapeMarkdown(truncate(`${truncate(title.replace(/[\r\n\t]/g, ' '), 120)}${isNamed ? ` by ${truncate(artist, 60)}` : ''}`, 190));
+  return url ? `[${name}](${url})` : name;
+};
+
+const startedLine = (entry: ListeningSessionEntry): string => `${songIcon(entry)} Started playing **${songAndArtist(entry)}**`;
+
+const lineEmbed = (description: string) => new EmbedBuilder().setColor(0x2b2d31).setDescription(truncate(description, MAX_DESCRIPTION_LENGTH));
+
+/** What a song's card shrinks to once the next song has its own. */
+export const buildStartedLines = (entries: ListeningSessionEntry[]) => message(lineEmbed(entries.slice(-10).map(startedLine).join('\n')), []);
+
+/** "Added to the queue" replies, once the card has moved off them. */
+export const buildReceiptLine = (content: string) => message(lineEmbed(content), []);
 
 const entryLine = (entry: ListeningSessionEntry, index: number): string => {
   const labels: Record<ListeningSessionEntry['status'], string> = {
@@ -120,11 +145,15 @@ const appendHistory = (messages: SessionMessagePayload[], session: ListeningSess
   return messages;
 };
 
-const recapDescription = (session: ListeningSessionRecord): string => {
-  const summary = session.endedAt
-    ? `Session ended <t:${Math.floor(session.endedAt.getTime() / 1000)}:R>.`
-    : 'Queue complete. Add a song to keep listening.';
-  return `${summary}\n\n**Session history**`;
+/** The last song plus one small line. The full list is a button away, only for whoever asks. */
+const buildRecap = (session: ListeningSessionRecord): SessionMessagePayload => {
+  const count = session.entries.length;
+  const last = session.entries[count - 1];
+  const state = session.endedAt ? 'Session over' : 'Queue finished';
+  return message(
+    lineEmbed(last ? startedLine(last) : 'No songs played.').setFooter({text: `${state} · ${count} song${count === 1 ? '' : 's'}`}),
+    count > 0 ? [row(button(session, 'history', '📜 Songs played'))] : [],
+  );
 };
 
 export const buildSessionMessages = (session: ListeningSessionRecord, player?: Player, queuePageSize = 10): SessionMessagePayload[] => {
@@ -168,8 +197,7 @@ export const buildSessionMessages = (session: ListeningSessionRecord, player?: P
     return [message(embed, components)];
   }
 
-  const recap = historyEmbed('Session recap').setDescription(recapDescription(session));
-  return appendHistory([message(recap, components)], session);
+  return [buildRecap(session)];
 };
 
 export const buildSessionMessage = (session: ListeningSessionRecord, player?: Player, queuePageSize = 10): SessionMessagePayload => buildSessionMessages(session, player, queuePageSize)[0];

@@ -7,6 +7,7 @@ import {prettyTime} from './time.js';
 import {truncate} from './string.js';
 import {describeEffects} from './audio-effects.js';
 import {isDiscordAttachment} from './discord-attachments.js';
+import {spotifyMatch} from './spotify-links.js';
 
 const getMaxSongTitleLength = (title: string) => {
   // eslint-disable-next-line no-control-regex
@@ -17,6 +18,11 @@ const getMaxSongTitleLength = (title: string) => {
 const getSongTitle = ({title, url, offset, source}: QueuedSong, shouldTruncate = false) => {
   const cleanSongTitle = source === MediaSource.HLS ? title : title.replace(/\[.*\]/, '').trim();
   const songTitle = truncate(cleanSongTitle, shouldTruncate ? getMaxSongTitleLength(cleanSongTitle) : 256);
+
+  const onSpotify = spotifyMatch({title, url});
+  if (onSpotify) {
+    return `[${songTitle}](${onSpotify.url})`;
+  }
 
   if (source !== MediaSource.Youtube) {
     // Keep long share parameters in the playable URL without overflowing Discord embeds.

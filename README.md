@@ -128,26 +128,20 @@ npm test
 
 ### Playback display and controls
 
-Muse keeps one shared player card for each listening session. While music plays,
-it uses the classic display: album art, progress bar, requester, source, and
-upcoming tracks. Queue count and duration appear only when songs are waiting;
-page numbers appear only in the full queue view. Each `/play` or `/favorites use`
-request gets a public "u betcha" receipt. Discord identifies the requester above
-the command reply, so the receipt does not repeat their name or mention them.
-Playlists get one receipt for the whole request. The newest receipt in the
-session's text channel carries the player card and controls; older receipts keep
-only their short confirmation. Requests in other channels leave the card in the
-channel where the session started. Starting with v2.12.0, queue confirmations
-are always public. The former `set-queue-add-response-hidden` setting has been
-removed, and previously saved values no longer apply. Optional next-song
-announcements remain separate and are off by default.
+Each song gets a player card with album art, a progress bar, the requester,
+upcoming tracks and the controls. When the next song starts, a new card is posted
+silently at the bottom of the channel and the old one shrinks to a single
+"Started playing" line, so the channel reads as a tidy list of what played.
+Queue confirmations shrink to one line too once the card moves on. Requests in
+other channels leave the card in the channel where the session started.
 
-When the queue ends, the card becomes a listening history. It lists the songs
-that actually started, in playback order, and marks skipped tracks. Repeat plays
-appear separately. Songs removed before they played, and songs that could not
-start, are not listed. The full history is visible in the channel without
-clicking a button. Longer histories continue in additional messages only when
-Discord's message limits require it.
+When Spotify keys are set, songs link to their Spotify page if the same title and
+artist is found there; otherwise they link to where they were found. The link is
+only for reading: the audio never comes from Spotify. The Spotify and YouTube
+logos are added to the bot's own app as emoji the first time it starts.
+
+When the queue ends, the last line shows how many songs played, with a
+**Songs played** button that privately lists all of them.
 
 Adding more music while Muse is still connected continues the same session and
 returns the card to the classic player. The history stays saved for the next

@@ -151,6 +151,8 @@ export interface PlayerSnapshot {
 }
 
 export default class {
+  /** Lets the shared card follow the music to the bottom of the channel. */
+  onSongStarted?: () => void;
   public voiceConnection: VoiceConnection | null = null;
   public status = STATUS.PAUSED;
   public guildId: string;
@@ -1347,9 +1349,13 @@ export default class {
 
   private recordStartedTrack(song: QueuedSong, queueEntryId: number, connection: VoiceConnection): void {
     this.autoplayFailures = 0;
-    this.listeningSession?.startTrack(song, connection.joinConfig.channelId!, queueEntryId);
+    const isNewSong = this.listeningSession?.startTrack(song, connection.joinConfig.channelId!, queueEntryId);
     if (this.playingMessage?.keepAfterFinish && this.playingMessage.terminalState === 'finished') {
       this.playingMessage.terminalState = undefined;
+    }
+
+    if (isNewSong) {
+      this.onSongStarted?.();
     }
   }
 
@@ -1671,7 +1677,8 @@ export default class {
       // Auto announce the next song if configured to
       const settings = await getGuildSettings(this.guildId);
       const {autoAnnounceNextSong} = settings;
-      if (autoAnnounceNextSong && this.currentChannel) {
+      // The shared card already announces each song.
+      if (autoAnnounceNextSong && this.currentChannel && !this.playingMessage) {
         await this.currentChannel.send({
           embeds: [buildPlayingMessageEmbed(this)],
         });

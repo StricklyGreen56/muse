@@ -25,6 +25,8 @@ const record = (): ListeningSessionRecord => ({
   entries: [{...track(), id: 'entry', source: 'Youtube', startedAt: new Date('2026-10-24T12:00:00Z'), endedAt: null, status: 'playing'}],
 });
 
+const labels = (payload: {components: Array<{components: Array<{label: string}>}>}) => payload.components.flatMap(row => row.components.map(button => button.label));
+
 const fixture = () => {
   const state = {record: record(), updater: undefined as undefined | (() => Promise<void>)};
   const records = new Map([[id, state.record]]);
@@ -149,7 +151,7 @@ describe('shared session card publication', () => {
     });
     await f.service.ensureMessage(f.player as never, f.channel as never);
     expect(f.channel.send).toHaveBeenCalledOnce();
-    expect(f.channel.send.mock.calls[0][0].embeds[0].data.title).toBe('Session recap');
+    expect(f.channel.send.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
     expect(f.controller.setMessage).toHaveBeenCalledWith('channel', 'message');
     expect(f.player.setPlayingMessageUpdater).not.toHaveBeenCalled();
     expect(f.state.record.messageId).toBe('message');
@@ -163,7 +165,7 @@ describe('shared session card publication', () => {
       f.state.record = {...record(), id: 'b4d70da3-1b9f-4e13-a962-2156db953d73'};
     });
     await f.service.ensureMessage(f.player as never, f.channel as never);
-    expect(f.channel.send.mock.calls[0][0].embeds[0].data.title).toBe('Session recap');
+    expect(f.channel.send.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
     expect(f.controller.setMessage).not.toHaveBeenCalled();
     expect(f.player.setPlayingMessageUpdater).not.toHaveBeenCalled();
     expect(f.store.save).toHaveBeenCalledWith(expect.objectContaining({id, channelId: 'channel', messageId: 'message'}));
@@ -220,7 +222,7 @@ describe('shared session card publication', () => {
     await expect(f.service.ensureMessage(f.player as never, f.channel as never)).resolves.toBe('https://discord.com/channels/guild/channel/message');
     expect(f.controller.setMessage).not.toHaveBeenCalled();
     expect(f.store.save).toHaveBeenCalledWith(expect.objectContaining({id, channelId: 'channel', messageId: 'message'}));
-    expect(f.card.edit.mock.calls[0][0].embeds[0].data.title).toBe('Session recap');
+    expect(f.card.edit.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
   });
 
   it('freezes a recap when Stop completes while its first card is being sent', async () => {
@@ -233,8 +235,8 @@ describe('shared session card publication', () => {
     await f.service.ensureMessage(f.player as never, f.channel as never);
     expect(f.controller.setMessage).toHaveBeenCalledWith('channel', 'message');
     expect(f.player.setPlayingMessageUpdater).not.toHaveBeenCalled();
-    expect(f.card.edit.mock.calls[0][0].components).toEqual([]);
-    expect(f.card.edit.mock.calls[0][0].embeds[0].data.description).toContain('Stopped');
+    expect(labels(f.card.edit.mock.calls[0][0])).toEqual(['📜 Songs played']);
+    expect(f.card.edit.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
   });
 
   it('removes an unbound card when saving its message binding fails', async () => {
@@ -262,9 +264,8 @@ describe('shared session card publication', () => {
     finishWrite();
     await render;
     const payload = f.card.edit.mock.calls[0][0];
-    expect(payload.embeds[0].data.description).toContain('Stopped');
-    expect(payload.embeds[0].data.description).toContain('Session ended');
-    expect(payload.components).toEqual([]);
+    expect(payload.embeds[0].data.footer.text).toBe('Session over · 1 song');
+    expect(labels(payload)).toEqual(['📜 Songs played']);
   });
 
   it('renders a completed queue as history while retaining the shared card', async () => {
@@ -275,8 +276,8 @@ describe('shared session card publication', () => {
     await f.state.updater!();
     const edit = f.card.edit.mock.calls[0][0];
     expect(edit.embeds[0].data.description).toContain('First song');
-    expect(edit.embeds[0].data.description).toContain('Played');
-    expect(edit.components).toEqual([]);
+    expect(edit.embeds[0].data.footer.text).toBe('Queue finished · 1 song');
+    expect(labels(edit)).toEqual(['📜 Songs played']);
     expect(f.card.delete).not.toHaveBeenCalled();
   });
 });
@@ -303,11 +304,11 @@ describe('moving the player onto public queue receipts', () => {
     f.state.record.endedAt = new Date();
     f.state.record.entries[0].status = 'stopped';
     await f.state.updater!();
-    expect(next.edit.mock.calls.at(-1)![0]).toMatchObject({content: undefined, components: []});
-    expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.title).toBe('Session recap');
+    expect(next.edit.mock.calls.at(-1)![0]).toMatchObject({content: ''});
+    expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.footer.text).toContain('Session over');
   });
 
-  it('leaves the old receipt as text and makes its previously queued updater a no-op', async () => {
+  it('shrinks the old receipt to a line and makes its previously queued updater a no-op', async () => {
     const f = fixture();
     f.card.id = '100';
     f.card.content = 'u betcha, First song added to the queue — <@listener>';
@@ -315,7 +316,8 @@ describe('moving the player onto public queue receipts', () => {
     const oldUpdater = f.state.updater!;
     const next = receipt(f);
     await f.service.attachToReply(f.player as never, f.channel as never, Promise.resolve(next as never));
-    expect(f.card.edit).toHaveBeenLastCalledWith(expect.objectContaining({embeds: [], components: []}));
+    expect(f.card.edit.mock.calls.at(-1)![0]).toMatchObject({content: '', components: []});
+    expect(f.card.edit.mock.calls.at(-1)![0].embeds[0].data.description).toBe('u betcha, First song added to the queue — <@listener>');
     expect(f.card.delete).not.toHaveBeenCalled();
     const calls = f.card.edit.mock.calls.length;
     await oldUpdater();
@@ -347,7 +349,8 @@ describe('moving the player onto public queue receipts', () => {
     resolve(newest as never);
     await Promise.all([first, second]);
     expect(f.state.record.messageId).toBe('300');
-    expect(older.edit).not.toHaveBeenCalled();
+    expect(older.edit).toHaveBeenCalledOnce();
+    expect(older.edit.mock.calls[0][0]).toMatchObject({content: '', components: []});
   });
 
   it('keeps a later request in another channel as a receipt without exposing the original player', async () => {
@@ -386,8 +389,8 @@ describe('moving the player onto public queue receipts', () => {
     expect(f.state.record.messageId).toBeNull();
     expect(f.player.setPlayingMessageUpdater).not.toHaveBeenCalled();
     expect(f.records.get(id)?.messageId).toBe('200');
-    expect(next.edit.mock.calls.at(-1)![0].components).toEqual([]);
-    expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.title).toBe('Session recap');
+    expect(labels(next.edit.mock.calls.at(-1)![0])).toEqual(['📜 Songs played']);
+    expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.footer.text).toContain('Session over');
   });
 
   it('renders a recap if Stop arrives while the new player edit is in flight', async () => {
@@ -399,8 +402,8 @@ describe('moving the player onto public queue receipts', () => {
     });
     await f.service.attachToReply(f.player as never, f.channel as never, Promise.resolve(next as never));
     await f.state.updater!();
-    expect(next.edit.mock.calls.at(-1)![0].components).toEqual([]);
-    expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.title).toBe('Session recap');
+    expect(labels(next.edit.mock.calls.at(-1)![0])).toEqual(['📜 Songs played']);
+    expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.footer.text).toContain('Session over');
   });
 
   it('keeps the old binding when retiring the old card fails', async () => {
@@ -450,7 +453,7 @@ describe('moving the player onto public queue receipts', () => {
     expect(f.card.delete).not.toHaveBeenCalled();
   });
 
-  it('preserves the receipt text when recovery replaces its player with a recap', async () => {
+  it('leaves only the recap when recovery replaces a receipt\'s player', async () => {
     const f = fixture();
     f.card.content = 'u betcha, First song added to the queue — <@listener>';
     const old = {...record(), channelId: 'channel', messageId: f.card.id, endedAt: new Date(), endReason: 'interrupted'};
@@ -458,8 +461,8 @@ describe('moving the player onto public queue receipts', () => {
     f.store.interruptOpenSessions.mockResolvedValue([old]);
     await f.service.prepareRecovery();
     await f.service.recover(f.channel.client as never);
-    expect(f.card.edit).toHaveBeenCalledWith(expect.objectContaining({content: undefined, components: []}));
-    expect(f.card.edit.mock.calls.at(-1)![0].embeds[0].data.title).toBe('Session recap');
+    expect(f.card.edit).toHaveBeenCalledWith(expect.objectContaining({content: ''}));
+    expect(f.card.edit.mock.calls.at(-1)![0].embeds[0].data.footer.text).toContain('Session over');
     expect(f.store.markRecovered).toHaveBeenCalledWith(id);
   });
 
@@ -817,7 +820,7 @@ describe('session buttons and durable history', () => {
     await f.service.recover(f.channel.client as never);
     expect(f.channel.client.channels.fetch).toHaveBeenCalledWith('channel');
     expect(f.channel.send).toHaveBeenCalledOnce();
-    expect(f.channel.send.mock.calls[0][0].embeds[0].data.title).toBe('Session recap');
+    expect(f.channel.send.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
     expect(f.store.save).toHaveBeenCalledWith(expect.objectContaining({id, channelId: 'channel', messageId: 'message', endedAt: old.endedAt}));
     expect(f.records.get(id)!.entries).toHaveLength(trackCount);
     expect(f.store.markRecovered).toHaveBeenCalledWith(id);
@@ -943,8 +946,8 @@ describe('session buttons and durable history', () => {
     expect(f.card.edit).not.toHaveBeenCalled();
     await f.service.recover(f.channel.client as never);
     expect(f.store.interruptOpenSessions).toHaveBeenCalledOnce();
-    expect(f.card.edit.mock.calls[0][0].components).toEqual([]);
-    expect(f.card.edit.mock.calls[0][0].embeds[0].data.description).toContain('Interrupted');
+    expect(labels(f.card.edit.mock.calls[0][0])).toEqual(['📜 Songs played']);
+    expect(f.card.edit.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
     expect(f.store.markRecovered).toHaveBeenCalledAfter(f.card.edit);
   });
 });
@@ -969,16 +972,15 @@ describe('bounded session rendering', () => {
     expect(long.url.length).toBeGreaterThan(500);
   });
 
-  it('shows every track directly in a short recap without history controls', () => {
+  it('ends with one line for the last song and keeps the list behind a button', () => {
     const session = record();
     session.endedAt = new Date();
-    session.entries = Array.from({length: 12}, (_, index) => ({...session.entries[0], title: `Track ${index + 1}`, status: index === 3 ? 'skipped' : 'completed'}));
+    session.entries = Array.from({length: 12}, (_, index) => ({...session.entries[0], title: `Track ${index + 1}`, status: 'completed'}));
     const recaps = buildSessionMessages(session);
     expect(recaps).toHaveLength(1);
-    const text = recaps[0].embeds.map(embed => embed.data.description).join('\n');
-    for (let n = 1; n <= 12; n++) expect(text).toContain(`${n}. [Track ${n}]`);
-    expect(text).toContain('Skipped');
-    expect(recaps[0].components).toEqual([]);
+    expect(recaps[0].embeds[0].data.description).toBe('🎵 Started playing **[Track 12 by Artist](https://www.youtube.com/watch?v=abcdefghijk)**');
+    expect(recaps[0].embeds[0].data.footer?.text).toBe('Session over · 12 songs');
+    expect(recaps[0].components[0].components[0].custom_id).toBe(sessionButtonId(id, 'history'));
   });
 
   it('uses labeled controls and disables seek for live streams', () => {

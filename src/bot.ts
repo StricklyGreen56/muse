@@ -1,3 +1,4 @@
+import {loadSongIcons} from './utils/song-icons.js';
 import {Client, Collection, Interaction, MessageContextMenuCommandInteraction, ModalSubmitInteraction, StringSelectMenuInteraction, User} from 'discord.js';
 import {inject, injectable} from 'inversify';
 import ora from 'ora';
@@ -249,6 +250,9 @@ export default class {
       // Update commands
       const rest = new REST({version: '10'}).setToken(this.config.DISCORD_TOKEN);
       const applicationId = this.client.user!.id;
+      void loadSongIcons(rest, applicationId).catch((error: unknown) => {
+        console.warn(`Song icons are unavailable: ${sanitizeErrorForLog(error)}`);
+      });
       // Discord adds an Entry Point (Launch) command when Activities are on, and
       // refuses any bulk update that would drop it, so always send it back.
       const entryPoints = await keepEntryPointCommands(rest, applicationId);

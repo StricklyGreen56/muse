@@ -273,30 +273,16 @@ describe('classic live player', () => {
     expectBoundedMessages(messages);
   });
 
-  it('restores the complete recap when idle and returns to the classic player for a new song', () => {
+  it('shrinks to one line when idle and returns to the classic player for a new song', () => {
     const tracks = Array.from({length: 125}, (_, index) => ({...makeTrack(`https://music.example/${index}`), title: `Track ${index + 1}`}));
     const session = makeSession(tracks);
-    const savedEntries = structuredClone(session.entries);
     const player = makePlayer([tracks[0]]);
-    expect(buildSessionMessages(session, player)).toHaveLength(1);
-
-    const recap = buildSessionMessages(session, makePlayer([], {getCurrent: () => null}));
-    expect(recap.length).toBeGreaterThan(1);
-    expect(historyLines(recap).map(line => Number(line.match(/^\d+/)![0]))).toEqual(Array.from({length: 125}, (_, index) => index + 1));
-    expect(recap.every(message => message.components.length === 0)).toBe(true);
-    expectBoundedMessages(recap);
-
-    const resumed = buildSessionMessages(session, player);
-    expect(resumed).toHaveLength(1);
-    expect(resumed[0].embeds).toHaveLength(1);
-    expect(historyLines(resumed)).toEqual([]);
-    expect(session.entries).toEqual(savedEntries);
-
+    const idle = buildSessionMessages(session, makePlayer([], {getCurrent: () => null}));
+    expect(idle).toHaveLength(1);
+    expect(idle[0].embeds[0].data).toMatchObject({description: '🎵 Started playing **[Track 125 by Artist](https://music.example/124)**', footer: {text: 'Queue finished · 125 songs'}});
+    expect(buildSessionMessages(session, player)[0].embeds[0].data.title).toContain('Now Playing');
     session.endedAt = new Date('2026-10-24T14:00:00Z');
-    const ended = buildSessionMessages(session, player);
-    expect(historyLines(ended)).toHaveLength(125);
-    expect(ended.every(message => message.components.length === 0)).toBe(true);
-    expectBoundedMessages(ended);
+    expect(buildSessionMessages(session, player)[0].embeds[0].data.footer?.text).toBe('Session over · 125 songs');
   });
 });
 
@@ -305,7 +291,7 @@ describe('complete public listening history', () => {
     const tracks = Array.from({length: 6}, (_, index) => ({...makeTrack(`https://music.example/${index}`), title: `Track ${index + 1}`}));
     const session = makeSession(tracks);
     if (ended) session.endedAt = new Date('2026-10-24T12:30:00Z');
-    const messages = buildSessionMessages(session);
+    const messages = buildHistoryMessages(session);
 
     expect(messages).toHaveLength(1);
     expectBoundedMessages(messages);
@@ -324,7 +310,7 @@ describe('complete public listening history', () => {
     session.entries[93].status = 'stopped';
     session.endedAt = new Date('2026-10-24T14:00:00Z');
     const original = structuredClone(session);
-    const messages = buildSessionMessages(session);
+    const messages = buildHistoryMessages(session);
     const lines = historyLines(messages);
 
     expect(messages.length).toBeGreaterThan(1);
@@ -346,7 +332,7 @@ describe('complete public listening history', () => {
       artist: 'Artist'.repeat(100),
     }));
     const session = makeSession(tracks);
-    const messages = buildSessionMessages(session);
+    const messages = buildHistoryMessages(session);
 
     expect(messages.length).toBeGreaterThan(1);
     expectBoundedMessages(messages);
@@ -384,10 +370,7 @@ describe('complete public listening history', () => {
 
   it('always returns a recap for an empty session', () => {
     const session = makeSession([]);
-    const messages = buildSessionMessages(session);
-    expect(messages).toHaveLength(1);
-    expect(messages[0].embeds[0].data.description).toContain('No tracks played.');
-    expectBoundedMessages(messages);
+    expect(buildSessionMessages(session)[0]).toMatchObject({components: [], embeds: [{data: {description: 'No songs played.'}}]});
     expect(buildHistoryMessages(session)[0].embeds[0].data.description).toBe('No tracks played.');
   });
 });

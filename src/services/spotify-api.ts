@@ -110,6 +110,7 @@ export default class {
     return {
       name: track.name,
       artist: track.artists[0].name,
+      id: track.id,
     };
   }
 

@@ -1,16 +1,22 @@
 import {ChannelType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Client, type GuildTextBasedChannel, type Message} from 'discord.js';
-import {inject, injectable} from 'inversify';
+import {inject, injectable, optional} from 'inversify';
 import {Routes} from 'discord-api-types/v10';
 import {TYPES} from '../types.js';
 import PlayerManager from '../managers/player.js';
 import type Player from './player.js';
 import {STATUS} from './player-types.js';
-import type {ListeningSessionRecord} from './listening-session.js';
+import type {ListeningSessionEntry, ListeningSessionRecord} from './listening-session.js';
 import SessionHistoryStore from './session-history-store.js';
 import SessionHistoryPublisher from './session-history-publisher.js';
+import SpotifyCatalog from './spotify-catalog.js';
+import ThirdParty from './third-party.js';
+import {lookUpSpotify} from '../utils/spotify-links.js';
 import canUsePlaybackCommand from '../utils/can-use-playback-command.js';
 import {getGuildSettings} from '../utils/get-guild-settings.js';
-import {buildHistoryMessages, buildMoreMessage, buildQueueMessage, buildSessionMessage, buildSessionMessages, SESSION_BUTTON_PREFIX} from '../utils/build-session-message.js';
+import {buildHistoryMessages, buildMoreMessage, buildQueueMessage, buildReceiptLine, buildSessionMessage, buildSessionMessages, buildStartedLines, SESSION_BUTTON_PREFIX} from '../utils/build-session-message.js';
+
+// SUPPRESS_NOTIFICATIONS: a card per song shouldn't ping anyone. This discord.js has no name for it yet.
+const SILENT = 4096 as never;
 
 const isMissingMessage = (error: unknown): boolean => Boolean(error && typeof error === 'object' && 'code' in error && error.code === 10008);
 const playbackCommands: Record<string, string> = {
@@ -23,12 +29,17 @@ export default class SessionPlayer {
   private readonly actions = new Map<string, Promise<unknown>>();
   private interruptedSessions: ListeningSessionRecord[] = [];
   private readonly historyPublisher: SessionHistoryPublisher;
+  private readonly catalog?: SpotifyCatalog;
+  // Finished songs that already have their "Started playing" line.
+  private readonly lined = new WeakMap<Player, {sessionId: string; entryIds: Set<string>}>();
 
   constructor(
     @inject(TYPES.Managers.Player) private readonly playerManager: PlayerManager,
     @inject(TYPES.Services.SessionHistoryStore) private readonly store: SessionHistoryStore,
+    @inject(TYPES.ThirdParty) @optional() thirdParty?: ThirdParty,
   ) {
     this.historyPublisher = new SessionHistoryPublisher(store);
+    this.catalog = thirdParty ? new SpotifyCatalog(thirdParty.spotify) : undefined;
   }
 
   public async ensureMessage(player: Player, channel: GuildTextBasedChannel, expectedSessionId?: string): Promise<string> {
@@ -126,6 +137,10 @@ export default class SessionPlayer {
       let session = await this.capturedSession(player, captured.id);
       // A request elsewhere may have its own receipt, but never moves history.
       if (!this.canMoveToReceipt(session, card)) {
+        if (card.channelId === session.channelId && card.id !== session.messageId) {
+          await card.edit(buildReceiptLine(card.content)).catch(() => undefined);
+        }
+
         return;
       }
 
@@ -165,9 +180,16 @@ export default class SessionPlayer {
         throw error;
       }
 
-      // Keep the old receipt. Only an empty standalone player can be removed.
-      if (previous && !previous.content) {
-        await previous.delete().catch(() => undefined);
+      if (previous) {
+        const finished = rendered.endedAt ? [] : this.takeFinished(player, rendered);
+        if (finished.length > 0) {
+          await previous.edit(buildStartedLines(finished)).catch(() => undefined);
+        } else if (previous.content) {
+          await previous.edit(buildReceiptLine(previous.content)).catch(() => undefined);
+        } else {
+          // Only an empty standalone player can be removed.
+          await previous.delete().catch(() => undefined);
+        }
       }
 
       try {
@@ -434,6 +456,64 @@ export default class SessionPlayer {
     }
   }
 
+  /** Finished songs without a line yet. Each is handed out once. */
+  private takeFinished(player: Player, session: ListeningSessionRecord): ListeningSessionEntry[] {
+    const known = this.lined.get(player);
+    const entryIds = known?.sessionId === session.id ? known.entryIds : new Set<string>();
+    this.lined.set(player, {sessionId: session.id, entryIds});
+    const finished = session.entries.filter(entry => entry.status !== 'playing' && !entryIds.has(entry.id));
+    for (const entry of finished) {
+      entryIds.add(entry.id);
+    }
+
+    return finished;
+  }
+
+  /** A new song gets a new card at the bottom, and the old card shrinks to one line. */
+  private async startNextCard(player: Player, channel: GuildTextBasedChannel, sessionId: string): Promise<void> {
+    await this.serialize(this.publications, player.guildId, async () => {
+      const controller = player.listeningSession!;
+      await controller.flush();
+      const {defaultQueuePageSize} = await getGuildSettings(player.guildId);
+      const session = controller.snapshot();
+      if (session?.id !== sessionId || session.endedAt || !session.messageId || !player.getCurrent()) {
+        return;
+      }
+
+      const finished = this.takeFinished(player, session);
+      if (finished.length === 0) {
+        return;
+      }
+
+      const card = await channel.send({...buildSessionMessage(session, player, defaultQueuePageSize), flags: SILENT});
+      try {
+        if (controller.snapshot()?.id !== sessionId) {
+          throw new Error('The session ended while its next card was being sent.');
+        }
+
+        await controller.setMessage(channel.id, card.id);
+      } catch (error: unknown) {
+        await card.delete().catch(() => undefined);
+        throw error;
+      }
+
+      this.installUpdater(player, channel, card, {sessionId, queuePageSize: defaultQueuePageSize});
+      player.refreshPlayingMessage();
+      await channel.messages.edit(session.messageId, buildStartedLines(finished));
+    });
+  }
+
+  private lookUpCurrentSong(player: Player): void {
+    const song = player.getCurrent();
+    if (song && this.catalog) {
+      void lookUpSpotify(song, this.catalog).then(isFound => {
+        if (isFound) {
+          player.refreshPlayingMessage();
+        }
+      }, () => undefined); // Spotify being down only costs the link.
+    }
+  }
+
   private isPublicReceipt(card: Message, channel: GuildTextBasedChannel, guildId: string): boolean {
     return Boolean(channel.client.user?.id) && card.author.id === channel.client.user?.id
       && card.guildId === guildId && card.channelId === channel.id && channel.guild.id === guildId
@@ -442,6 +522,14 @@ export default class SessionPlayer {
 
   private installUpdater(player: Player, channel: GuildTextBasedChannel, card: Message, {sessionId, queuePageSize}: {sessionId: string; queuePageSize: number}): void {
     const controller = player.listeningSession!;
+    this.lookUpCurrentSong(player);
+    player.onSongStarted = () => {
+      this.lookUpCurrentSong(player);
+      void this.startNextCard(player, channel, sessionId).catch((error: unknown) => {
+        console.warn(`Could not post a new player card for guild ${player.guildId}: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    };
+
     player.setPlayingMessageUpdater(async () => this.serialize(this.publications, player.guildId, async () => {
       await controller.flush();
       const current = controller.snapshot();
@@ -496,7 +584,8 @@ export default class SessionPlayer {
 
   private async publishMessages(card: Message, channel: GuildTextBasedChannel, session: ListeningSessionRecord, {player, queuePageSize}: {player?: Player; queuePageSize?: number} = {}): Promise<void> {
     const [first, ...history] = buildSessionMessages(session, player, queuePageSize);
-    await card.edit({...first, content: undefined});
+    // Once it's over, the card is just the recap line; until then keep the "added" text above it.
+    await card.edit({...first, content: session.endedAt ? '' : undefined});
     await this.historyPublisher.publish(channel, {...session, channelId: card.channelId, messageId: card.id}, history, {force: Boolean(session.endedAt)});
     if (session.endedAt) {
       await this.store.markRecovered(session.id);

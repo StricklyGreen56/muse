@@ -64,9 +64,10 @@ export default class ListeningSession {
     }
   }
 
-  startTrack(song: TrackMetadata, voiceChannelId: string, queueEntryId: number): void {
+  /** Returns whether this is a new song, rather than the same one after a seek or effect. */
+  startTrack(song: TrackMetadata, voiceChannelId: string, queueEntryId: number): boolean {
     if (this.currentQueueEntryId === queueEntryId && this.record?.entries.at(-1)?.status === 'playing') {
-      return;
+      return false;
     }
 
     const now = new Date();
@@ -93,6 +94,7 @@ export default class ListeningSession {
     });
     this.currentQueueEntryId = queueEntryId;
     this.scheduleSave();
+    return true;
   }
 
   endTrack(status: Exclude<ListeningSessionEntryStatus, 'playing'>): void {

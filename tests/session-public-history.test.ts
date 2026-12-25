@@ -5,6 +5,13 @@ import type {ListeningSessionRecord} from '../src/services/listening-session.js'
 import {MediaSource, STATUS} from '../src/services/player-types.js';
 import {sessionButtonId} from '../src/utils/build-session-message.js';
 
+// Cards end with one short recap now. Long pages still have to publish safely, so use the full list here.
+vi.mock('../src/utils/build-session-message.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../src/utils/build-session-message.js')>();
+  const buildSessionMessages: typeof original.buildSessionMessages = (session, player, size) => !session.endedAt && player?.getCurrent()
+    ? original.buildSessionMessages(session, player, size) : original.buildHistoryMessages(session);
+  return {...original, buildSessionMessages, buildSessionMessage: (...args: Parameters<typeof buildSessionMessages>) => buildSessionMessages(...args)[0]};
+});
 vi.mock('../src/services/session-history-store.js', () => ({default: class {}}));
 vi.mock('../src/utils/get-guild-settings.js', () => ({getGuildSettings: async () => ({defaultQueuePageSize: 10})}));
 

@@ -11,6 +11,7 @@ import {getWebMetadata, YtDlpMediaUnavailableError} from '../utils/yt-dlp.js';
 import {isDiscordAttachment, plainAttachmentUrl, signedAttachmentUrl} from '../utils/discord-attachments.js';
 import {assertPublicUrl} from '../utils/public-url.js';
 import debug from '../utils/debug.js';
+import {rememberSpotify} from '../utils/spotify-links.js';
 import pLimit from 'p-limit';
 
 const PROBE_TIMEOUT_MICROSECONDS = 15_000_000;
@@ -340,8 +341,14 @@ export default class {
     let nSongsNotFound = 0;
 
     // Count songs that couldn't be found
-    const songs: SongMetadata[] = searchResults.reduce((accum: SongMetadata[], result) => {
+    const songs: SongMetadata[] = searchResults.reduce((accum: SongMetadata[], result, index) => {
       if (result.status === 'fulfilled') {
+        const {id, name, artist} = tracks[index];
+        // More than one result means the video was split into chapters.
+        if (id && result.value.length === 1) {
+          rememberSpotify(result.value[0], {title: name, artist, url: `https://open.spotify.com/track/${id}`});
+        }
+
         if (result.value.length === 0) {
           nSongsNotFound++;
         }
