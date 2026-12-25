@@ -79,20 +79,16 @@ const fixture = () => {
 beforeEach(() => { vi.clearAllMocks(); permission.mockResolvedValue(true); guildSettings.mockResolvedValue({defaultQueuePageSize: 10}); });
 
 describe('shared session card publication', () => {
-  it('uses the configured classic queue page size on publication and later edits', async () => {
+  it('keeps the card to what is next, however long the queue is', async () => {
     const f = fixture();
-    guildSettings.mockResolvedValue({defaultQueuePageSize: 2});
     f.player.getQueue.mockReturnValue([track('Second song'), track('Third song'), track('Fourth song')]);
     f.player.queueSize.mockReturnValue(3);
     await f.service.ensureMessage(f.player as never, f.channel as never);
     const initial = f.channel.send.mock.calls[0][0].embeds[0].data;
-    expect(initial.description).toContain('Second song');
-    expect(initial.description).toContain('Third song');
-    expect(initial.description).not.toContain('Fourth song');
-    expect(initial.fields.map(field => field.name)).toEqual(['In queue', 'Total length']);
+    expect(initial.description).toContain('Up next: **Second song** and 2 more');
+    expect(initial.description).not.toContain('Third song');
     await f.state.updater!();
     expect(f.card.edit.mock.calls.at(-1)![0].embeds[0].data).toEqual(initial);
-    expect(guildSettings).toHaveBeenCalledOnce();
   });
 
   it('serializes simultaneous additions into one public card and returns the same link', async () => {
@@ -235,7 +231,7 @@ describe('shared session card publication', () => {
     await f.service.ensureMessage(f.player as never, f.channel as never);
     expect(f.controller.setMessage).toHaveBeenCalledWith('channel', 'message');
     expect(f.player.setPlayingMessageUpdater).not.toHaveBeenCalled();
-    expect(labels(f.card.edit.mock.calls[0][0])).toEqual(['📜 Songs played']);
+    expect(labels(f.card.edit.mock.calls[0][0])).toEqual(['Songs played']);
     expect(f.card.edit.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
   });
 
@@ -265,7 +261,7 @@ describe('shared session card publication', () => {
     await render;
     const payload = f.card.edit.mock.calls[0][0];
     expect(payload.embeds[0].data.footer.text).toBe('Session over · 1 song');
-    expect(labels(payload)).toEqual(['📜 Songs played']);
+    expect(labels(payload)).toEqual(['Songs played']);
   });
 
   it('renders a completed queue as history while retaining the shared card', async () => {
@@ -277,7 +273,7 @@ describe('shared session card publication', () => {
     const edit = f.card.edit.mock.calls[0][0];
     expect(edit.embeds[0].data.description).toContain('First song');
     expect(edit.embeds[0].data.footer.text).toBe('Queue finished · 1 song');
-    expect(labels(edit)).toEqual(['📜 Songs played']);
+    expect(labels(edit)).toEqual(['Songs played']);
     expect(f.card.delete).not.toHaveBeenCalled();
   });
 });
@@ -300,7 +296,7 @@ describe('moving the player onto public queue receipts', () => {
     expect(f.player.setPlayingMessageUpdater).toHaveBeenLastCalledWith(expect.any(Function), next.id, {keepAfterFinish: true, retryOnError: true});
     await f.state.updater!();
     expect(next.edit.mock.calls.every(([payload]) => payload.content === undefined)).toBe(true);
-    expect(next.edit.mock.calls.at(-1)![0].components).toHaveLength(4);
+    expect(next.edit.mock.calls.at(-1)![0].components).toHaveLength(1);
     f.state.record.endedAt = new Date();
     f.state.record.entries[0].status = 'stopped';
     await f.state.updater!();
@@ -389,7 +385,7 @@ describe('moving the player onto public queue receipts', () => {
     expect(f.state.record.messageId).toBeNull();
     expect(f.player.setPlayingMessageUpdater).not.toHaveBeenCalled();
     expect(f.records.get(id)?.messageId).toBe('200');
-    expect(labels(next.edit.mock.calls.at(-1)![0])).toEqual(['📜 Songs played']);
+    expect(labels(next.edit.mock.calls.at(-1)![0])).toEqual(['Songs played']);
     expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.footer.text).toContain('Session over');
   });
 
@@ -402,7 +398,7 @@ describe('moving the player onto public queue receipts', () => {
     });
     await f.service.attachToReply(f.player as never, f.channel as never, Promise.resolve(next as never));
     await f.state.updater!();
-    expect(labels(next.edit.mock.calls.at(-1)![0])).toEqual(['📜 Songs played']);
+    expect(labels(next.edit.mock.calls.at(-1)![0])).toEqual(['Songs played']);
     expect(next.edit.mock.calls.at(-1)![0].embeds[0].data.footer.text).toContain('Session over');
   });
 
@@ -431,7 +427,7 @@ describe('moving the player onto public queue receipts', () => {
     const next = receipt(f);
     await expect(f.service.attachToReply(f.player as never, f.channel as never, Promise.resolve(next as never))).rejects.toThrow('SQLite unavailable');
     expect(f.state.record.messageId).toBe('100');
-    expect(f.card.edit.mock.calls.at(-1)![0].components).toHaveLength(4);
+    expect(f.card.edit.mock.calls.at(-1)![0].components).toHaveLength(1);
     expect(next.edit).toHaveBeenLastCalledWith(expect.objectContaining({embeds: [], components: []}));
     expect(f.card.delete).not.toHaveBeenCalled();
     expect(next.delete).not.toHaveBeenCalled();
@@ -946,7 +942,7 @@ describe('session buttons and durable history', () => {
     expect(f.card.edit).not.toHaveBeenCalled();
     await f.service.recover(f.channel.client as never);
     expect(f.store.interruptOpenSessions).toHaveBeenCalledOnce();
-    expect(labels(f.card.edit.mock.calls[0][0])).toEqual(['📜 Songs played']);
+    expect(labels(f.card.edit.mock.calls[0][0])).toEqual(['Songs played']);
     expect(f.card.edit.mock.calls[0][0].embeds[0].data.footer.text).toContain('Session over');
     expect(f.store.markRecovered).toHaveBeenCalledAfter(f.card.edit);
   });
@@ -965,7 +961,7 @@ describe('bounded session rendering', () => {
       expect(JSON.stringify(embed).length).toBeLessThan(6000);
       // Recaps use shorter history links; the classic live card retains its
       // existing link format while enforcing the same Discord message limits.
-      if (!embed.title?.startsWith('Now Playing')) expect(embed.description).not.toContain(long.url);
+      if (embed.author?.name !== 'Now playing' && !embed.title?.startsWith('Now Playing')) expect(embed.description).not.toContain(long.url);
       expect(payload.allowedMentions).toEqual({parse: []});
       for (const button of payload.components.flatMap(row => row.components)) expect(button.custom_id.length).toBeLessThanOrEqual(100);
     }
@@ -983,14 +979,18 @@ describe('bounded session rendering', () => {
     expect(recaps[0].components[0].components[0].custom_id).toBe(sessionButtonId(id, 'history'));
   });
 
-  it('uses labeled controls and disables seek for live streams', () => {
+  it('puts everything else under More and disables what a live stream cannot do', () => {
     const f = fixture();
     f.player.status = STATUS.PAUSED;
+    const menu = () => buildMoreMessage(f.state.record, f.player as never).components;
+    expect(labels({components: menu()} as never)).toEqual([
+      'Lyrics', 'Vote skip', 'Wrong version?', 'Save song',
+      'Queue', 'Shuffle', 'Remove songs', '−10s', '+10s',
+      'Playlists', 'Radio', 'Sound',
+      'History', 'Sessions', 'Stats', 'Wrapped',
+    ]);
+    expect(menu().flatMap(row => row.components).some(button => button.disabled)).toBe(false);
     f.player.getCurrent.mockReturnValue({...track(), isLive: true});
-    expect(buildSessionMessage(f.state.record, f.player as never).components[0].components[2].label).toBe('Resume');
-    const controls = buildMoreMessage(f.state.record, f.player as never).components[0].components;
-    expect(controls.map(button => button.label)).toEqual(['Back 10 seconds', 'Forward 10 seconds', 'Shuffle']);
-    expect(controls.slice(0, 2).every(button => button.disabled)).toBe(true);
-    expect(controls.every(button => !('emoji' in button))).toBe(true);
+    expect(menu().flatMap(row => row.components).filter(button => button.disabled).map(button => button.label)).toEqual(['Lyrics', 'Wrong version?', '−10s', '+10s']);
   });
 });

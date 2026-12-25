@@ -1,5 +1,5 @@
 import {EventEmitter} from 'node:events';
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
@@ -78,6 +78,40 @@ describe('sticky panels', () => {
     w.client.emit('messageCreate', {id: '2', channelId: 'c1', author: {id: 'u1'}, embeds: []}); // e.g. deleted/ephemeral, never landed
     await vi.advanceTimersByTimeAsync(20_000);
     expect(w.channel.send).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('steps aside while the player card is up, comes back after, and refreshes old panels on start', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
+    const file = path.join(mkdtempSync(path.join(tmpdir(), 'sticky-')), 'sticky.json');
+    const w = makeWorld();
+    let isMusicOn = false;
+    const sticky = new StickyPanels(w.client as never, file, () => ({content: 'panel'}), (() => false) as never, () => isMusicOn);
+    w.messages.push('1');
+    await sticky.register('c1', '1');
+    isMusicOn = true;
+    w.chat('2'); // The player card
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(w.deleted).toEqual(['1']));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(w.channel.send).not.toHaveBeenCalled();
+    expect(sticky.has('c1')).toBe(true);
+    isMusicOn = false;
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(w.channel.send).toHaveBeenCalledOnce();
+    });
+    expect(w.messages.at(-1)).toBe('100');
+    expect(w.deleted).toEqual(['1']);
+    await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toContain('100'));
+
+    const after = makeWorld();
+    const edit = vi.fn(async () => undefined);
+    Object.assign(after.channel.messages, {edit});
+    after.messages.push('100');
+    new StickyPanels(after.client as never, file, () => ({content: 'new look'}), (() => false) as never); // eslint-disable-line no-new
+    after.client.emit('ready');
+    await vi.waitFor(() => expect(edit).toHaveBeenCalledWith('100', {content: 'new look'}));
     vi.useRealTimers();
   });
 });

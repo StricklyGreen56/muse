@@ -343,10 +343,10 @@ export default class {
     // Count songs that couldn't be found
     const songs: SongMetadata[] = searchResults.reduce((accum: SongMetadata[], result, index) => {
       if (result.status === 'fulfilled') {
-        const {id, name, artist} = tracks[index];
+        const {id, name, artist, art} = tracks[index];
         // More than one result means the video was split into chapters.
         if (id && result.value.length === 1) {
-          rememberSpotify(result.value[0], {title: name, artist, url: `https://open.spotify.com/track/${id}`});
+          rememberSpotify(result.value[0], {title: name, artist, url: `https://open.spotify.com/track/${id}`, art});
         }
 
         if (result.value.length === 0) {

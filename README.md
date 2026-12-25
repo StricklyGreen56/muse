@@ -128,8 +128,11 @@ npm test
 
 ### Playback display and controls
 
-Each song gets a player card with album art, a progress bar, the requester,
-upcoming tracks and the controls. When the next song starts, a new card is posted
+Each song gets a small player card: album art, progress, who added it, what's next,
+and five buttons (previous, pause, next, **Add song**, **More**). Everything else
+(lyrics, vote skip, queue, sound, radio, playlists, history and so on) is under
+**More**, which only the person who pressed it sees. A sticky `/panel` steps aside
+while the card is up and returns when the music ends. When the next song starts, a new card is posted
 silently at the bottom of the channel and the old one shrinks to a single
 "Started playing" line, so the channel reads as a tidy list of what played.
 Queue confirmations shrink to one line too once the card moves on. Requests in

@@ -325,7 +325,7 @@ describe('public session history integration', () => {
     expect(f.messages.size).toBe(1);
     expect(f.bindings.size).toBe(0);
     expect(f.messages.get(primaryId)!.embeds).toHaveLength(1);
-    expect(f.messages.get(primaryId)!.embeds[0].title).toContain('Now Playing');
+    expect(f.messages.get(primaryId)!.embeds[0]).toMatchObject({author: {name: 'Now playing'}});
     expect(f.state.record.entries).toHaveLength(121);
 
     f.player.getCurrent.mockReturnValue(null);

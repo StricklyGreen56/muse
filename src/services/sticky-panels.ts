@@ -6,14 +6,16 @@ type PanelPayload = Parameters<Extract<TextBasedChannel, {send: unknown}>['send'
 
 const QUIET_MS = 4000;
 const MIN_GAP_MS = 10_000;
+const HIDDEN_CHECK_MS = 10_000;
 
 /**
  * Keeps a control panel as the newest message in its channel: when other
  * messages push it up, the old panel is deleted and a fresh one is posted
- * once the channel goes quiet for a few seconds.
+ * once the channel goes quiet for a few seconds. While it's hidden (something
+ * else in the channel has the controls) it is removed, and it comes back after.
  */
 export default class StickyPanels {
-  private readonly panels = new Map<string, string>(); // Panel message ID by channel ID
+  private readonly panels = new Map<string, string>(); // Panel message ID by channel ID, empty while hidden
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly lastRepost = new Map<string, number>();
   private readonly busy = new Set<string>();
@@ -24,13 +26,15 @@ export default class StickyPanels {
     private readonly file: string,
     private readonly buildPanel: () => PanelPayload,
     private readonly isPanel: (message: Message) => boolean,
+    private readonly isHidden: (channelId: string) => boolean = () => false,
   ) {
     client.on('messageCreate', message => {
       void this.onMessage(message);
     });
     client.once('ready', () => {
       void this.load().then(() => {
-        for (const channelId of this.panels.keys()) {
+        for (const [channelId, messageId] of this.panels) {
+          void this.refresh(channelId, messageId);
           this.schedule(channelId, 1000);
         }
       });
@@ -44,6 +48,10 @@ export default class StickyPanels {
     await this.save();
     if (old && old !== messageId) {
       await this.deleteMessage(channelId, old);
+    }
+
+    if (this.isHidden(channelId)) {
+      this.schedule(channelId, QUIET_MS);
     }
   }
 
@@ -61,7 +69,7 @@ export default class StickyPanels {
   private async onMessage(message: Message) {
     await this.load();
     const panelId = this.panels.get(message.channelId);
-    if (!panelId || message.id === panelId || this.isPanel(message)) {
+    if (panelId === undefined || message.id === panelId || this.isPanel(message)) {
       return;
     }
 
@@ -84,7 +92,18 @@ export default class StickyPanels {
     }
 
     const oldId = this.panels.get(channelId);
-    if (!oldId) {
+    if (oldId === undefined) {
+      return;
+    }
+
+    if (this.isHidden(channelId)) {
+      if (oldId) {
+        this.panels.set(channelId, '');
+        await this.save();
+        await this.deleteMessage(channelId, oldId);
+      }
+
+      this.schedule(channelId, HIDDEN_CHECK_MS);
       return;
     }
 
@@ -96,7 +115,7 @@ export default class StickyPanels {
         return;
       }
 
-      if (channel.lastMessageId === oldId) {
+      if (oldId && channel.lastMessageId === oldId) {
         return; // Already at the bottom
       }
 
@@ -104,11 +123,25 @@ export default class StickyPanels {
       this.lastRepost.set(channelId, Date.now());
       this.panels.set(channelId, fresh.id);
       await this.save();
-      await this.deleteMessage(channelId, oldId);
+      if (oldId) {
+        await this.deleteMessage(channelId, oldId);
+      }
     } catch (error: unknown) {
       console.error(`Sticky panel repost failed in channel ${channelId}:`, error);
     } finally {
       this.busy.delete(channelId);
+    }
+  }
+
+  /** Panels posted before an update get the current look. */
+  private async refresh(channelId: string, messageId: string) {
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (messageId && channel?.isTextBased()) {
+        await channel.messages.edit(messageId, this.buildPanel() as Parameters<typeof channel.messages.edit>[1]);
+      }
+    } catch {
+      // Gone; the next repost replaces it.
     }
   }
 

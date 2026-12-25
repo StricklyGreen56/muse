@@ -121,7 +121,12 @@ describe('control panel', () => {
   it('has unique stateless buttons that route to real handlers', async () => {
     const {buildControlPanel} = await import('../src/commands/panel.js');
     const ids = checkPayload(buildControlPanel() as never);
-    expect(ids).toEqual(['pnl:play', 'pnl:queue', 'rm:open:panel', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats', 'wrap:open:server', 'vote:skip', 'swap:open', 'pl:open:list', 'radio:open', 'fx:open', 'lyr:open']);
+    expect(ids).toEqual(['pnl:play', 'pl:open:list', 'radio:open', 'hist:open:songs', 'pnl:more']);
+    const {default: Panel} = await import('../src/commands/panel.js');
+    const more = click('pnl:more');
+    await new Panel({} as never, {} as never).handleComponentInteraction(more.interaction as never);
+    expect(more.get()).toMatchObject({ephemeral: true});
+    expect(checkPayload(more.get())).toEqual(['pl:open:list', 'radio:open', 'fx:open', 'hist:open:songs', 'hist:open:sessions', 'hist:open:stats', 'wrap:open:server']);
     const history = new History({} as never);
     const c = click('hist:open:sessions');
     await history.handleComponentInteraction(c.interaction as never);

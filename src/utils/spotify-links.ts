@@ -1,10 +1,12 @@
 import type SpotifyCatalog from '../services/spotify-catalog.js';
-import {lyricCandidates} from './lyrics.js';
+import {isDiscordAttachment} from './discord-attachments.js';
+import {cleanArtistName, cleanTitle, lyricCandidates} from './lyrics.js';
 
 export interface SpotifyMatch {
   title: string;
   artist: string;
   url: string;
+  art?: string | null;
 }
 
 type Track = {title: string; url: string};
@@ -27,6 +29,19 @@ export const rememberSpotify = (track: Track, match: SpotifyMatch | null) => {
 /** The Spotify page for a song that has been looked up. Playback never uses it: Spotify doesn't let bots stream. */
 export const spotifyMatch = (track: Track) => matches.get(keyOf(track)) ?? null;
 
+/** A song's name as people know it. No artist when the title already reads "Artist - Song" or there isn't a real one. */
+export const songName = (track: Track & {artist: string}): {title: string; artist: string | null} => {
+  const match = spotifyMatch(track);
+  if (match) {
+    return match;
+  }
+
+  const title = (cleanTitle(track.title) || track.title).replace(/[\r\n\t]/g, ' ');
+  const artist = cleanArtistName(track.artist);
+  const isNamed = artist && !/^https?:/.test(artist) && !isDiscordAttachment(track.url) && !/\s[-–—]\s/.test(title);
+  return {title, artist: isNamed ? artist : null};
+};
+
 /** Finds a song's Spotify page. True when there's a new link to show. */
 export const lookUpSpotify = async (song: Track & {artist: string; isLive: boolean}, catalog: Pick<SpotifyCatalog, 'findTrack'>): Promise<boolean> => {
   if (song.isLive || matches.has(keyOf(song))) {
@@ -38,7 +53,7 @@ export const lookUpSpotify = async (song: Track & {artist: string; isLive: boole
       // eslint-disable-next-line no-await-in-loop
       const found = await catalog.findTrack(track, artist);
       if (found) {
-        rememberSpotify(song, {title: found.title, artist: found.artist, url: found.query});
+        rememberSpotify(song, {title: found.title, artist: found.artist, url: found.query, art: found.art});
         return true;
       }
     }

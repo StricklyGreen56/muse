@@ -13,6 +13,7 @@ export interface SpotifyTrack {
   /** Spotify track id, when the source gave one. */
   id?: string;
   durationMs?: number;
+  art?: string;
 }
 
 @injectable()
@@ -111,6 +112,8 @@ export default class {
       name: track.name,
       artist: track.artists[0].name,
       id: track.id,
+      // Album listings leave the cover out.
+      art: (track as Partial<SpotifyApi.TrackObjectFull>).album?.images?.[0]?.url,
     };
   }
 

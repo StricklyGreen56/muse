@@ -122,7 +122,7 @@ describe('session loop indicators', () => {
     const track = makeTrack('https://radio.example/live');
     const session = makeSession([track]);
     const render = (flags: object) => buildSessionMessage(session, makePlayer([track], {status, ...flags}))
-      .embeds[0].toJSON().description!;
+      .embeds[0].toJSON().footer?.text ?? '';
 
     expect(render({loopCurrentSong: true})).toContain('🔂');
     expect(render({loopCurrentQueue: true})).toContain('🔁');
@@ -130,133 +130,46 @@ describe('session loop indicators', () => {
   });
 });
 
-describe('classic live player', () => {
-  it.each([STATUS.PLAYING, STATUS.PAUSED])('preserves the classic artwork, progress, requester, source, and queue details while %s', status => {
+describe('live card', () => {
+  it.each([STATUS.PLAYING, STATUS.PAUSED])('shows the song, progress, requester and what is next while %s', status => {
     const current = {
-      ...makeTrack('abcdefghijk'),
-      title: 'Lake Song',
-      artist: 'Lake Artist',
-      source: MediaSource.Youtube,
-      thumbnailUrl: 'https://images.example/cover.jpg',
-      playlist: {title: 'Evening', url: 'https://music.example/playlist'},
+      ...makeTrack('abcdefghijk'), title: 'Lake Song (Official Video)', artist: 'Lake Artist - Topic',
+      source: MediaSource.Youtube, thumbnailUrl: 'https://images.example/cover.jpg',
     };
-    const tracks = [current,
-      {...makeTrack('https://music.example/next-one'), title: 'Next One', length: 210},
-      {...makeTrack('https://music.example/next-two'), title: 'Next Two', length: 240},
-    ];
-    const session = makeSession(tracks);
-    const player = makePlayer(tracks, {status, getVolume: () => 65});
-    const messages = buildSessionMessages(session, player, 1);
-    const embed = messages[0].embeds[0].toJSON();
+    const tracks = [current, {...makeTrack('https://music.example/1'), title: 'Next One'}, {...makeTrack('https://music.example/2'), title: 'Next Two'}];
+    const [card, ...others] = buildSessionMessages(makeSession(tracks), makePlayer(tracks, {status, getVolume: () => 65}));
+    const embed = card.embeds[0].toJSON();
 
-    expect(messages).toHaveLength(1);
-    expect(messages[0].embeds).toHaveLength(1);
-    const queueEmbed = buildQueueEmbed(player, 1, 1).toJSON();
-    expect(embed).toEqual({...queueEmbed, fields: queueEmbed.fields!.filter(field => field.name !== 'Page')});
-    expect(queueEmbed.fields!.find(field => field.name === 'Page')?.value).toBe('1 out of 2');
-    expect(buildSessionMessage(session, player, 1).embeds[0].toJSON()).toEqual(embed);
+    expect(others).toEqual([]);
+    expect(embed.author?.name).toBe(status === STATUS.PAUSED ? 'Paused' : 'Now playing');
+    expect(embed.description!.split('\n')).toEqual([
+      '### [Lake Song](https://www.youtube.com/watch?v=abcdefghijk)',
+      'Lake Artist · added by <@listener>',
+      '',
+      `${getProgressBar(60, 30 / 180)} \`00:30 / 03:00\``,
+      '',
+      'Up next: **Next One** and 1 more',
+    ]);
     expect(embed.thumbnail?.url).toBe(current.thumbnailUrl);
-    expect(embed.description).toContain('Requested by: <@listener>');
-    expect(embed.description).toContain(getProgressBar(91, 30 / 180));
-    expect(embed.description).toContain('[00:30/03:00]');
-    expect(embed.description).toContain('65%');
-    expect(embed.description).toContain('Next One');
-    expect(embed.description).not.toContain('Next Two');
-    expect(embed.footer?.text).toBe('Source: Lake Artist (Evening)');
-    expect(embed.fields).toEqual([
-      {name: 'In queue', value: '2 songs', inline: true},
-      {name: 'Total length', value: '07:30', inline: true},
-    ]);
-    expect(messages[0].components.map(row => row.components.map(button => button.label))).toEqual([
-      ['Previous', '−10s', status === STATUS.PAUSED ? 'Resume' : 'Pause', '+10s', 'Next'],
-      ['View full queue', 'Shuffle', '🗑️ Remove songs', '📜 History', '📊 Stats'],
-      ['🗳️ Vote skip', '🔁 Wrong version?', '➕ Save song', '🎛️ Sound', '📻 Radio'],
-      ['🎤 Lyrics'],
-    ]);
-    expectBoundedMessages(messages);
+    expect(embed.footer?.text).toBe('Volume 65%');
+    expectBoundedMessages([card]);
   });
 
-  it('defaults the classic queue display to ten upcoming tracks', () => {
-    const tracks = Array.from({length: 13}, (_, index) => ({...makeTrack(`https://music.example/${index}`), title: `Track ${index}`}));
-    const player = makePlayer(tracks);
-    const session = makeSession(tracks);
-    const expected = buildQueueEmbed(player, 1, 10).toJSON();
-    expected.fields = expected.fields!.filter(field => field.name !== 'Page');
-
-    expect(buildSessionMessages(session, player)[0].embeds[0].toJSON()).toEqual(expected);
-    expect(buildSessionMessage(session, player).embeds[0].toJSON()).toEqual(expected);
-    expect(expected.description).toContain('Track 10');
-    expect(expected.description).not.toContain('Track 11');
+  it('has one row of controls, with previous and next only when there is somewhere to go', () => {
+    const tracks = [makeTrack('https://music.example/1'), makeTrack('https://music.example/2')];
+    const row = (overrides: object = {}) => buildSessionMessage(makeSession(tracks), makePlayer(tracks, overrides)).components;
+    expect(row()).toHaveLength(1);
+    expect(row()[0].components.map(button => button.label ?? button.emoji?.name)).toEqual(['⏮️', '⏸️', '⏭️', 'Add song', 'More']);
+    expect(row({status: STATUS.PAUSED})[0].components[1]).toMatchObject({custom_id: 'muse-session:session-id:resume:0', emoji: {name: '▶️'}});
+    expect(row({canGoForward: () => false})[0].components.map(button => button.disabled)).toEqual([true, false, true, false, false]);
+    expect(row()[0].components.filter(button => button.style === ButtonStyle.Primary)).toHaveLength(1);
   });
 
-  it.each([
-    {pageSize: undefined, upcoming: 0, showFullQueue: false},
-    {pageSize: undefined, upcoming: 9, showFullQueue: false},
-    {pageSize: undefined, upcoming: 10, showFullQueue: false},
-    {pageSize: undefined, upcoming: 11, showFullQueue: true},
-    {pageSize: 3, upcoming: 0, showFullQueue: false},
-    {pageSize: 3, upcoming: 2, showFullQueue: false},
-    {pageSize: 3, upcoming: 3, showFullQueue: false},
-    {pageSize: 3, upcoming: 4, showFullQueue: true},
-  ])('offers the full queue only beyond the preview: $upcoming upcoming, page size $pageSize', ({pageSize, upcoming, showFullQueue}) => {
-    const tracks = Array.from({length: upcoming + 1}, (_, index) => ({
-      ...makeTrack(`https://music.example/${index}`), title: `Track ${index}`,
-    }));
-    const session = makeSession(tracks);
-    const player = makePlayer(tracks);
-    const payload = buildSessionMessage(session, player, pageSize);
-    const controls = payload.components.flatMap(row => row.components);
-    const queueControl = controls.find(button => button.custom_id.includes(':queue:'));
-
-    if (showFullQueue) {
-      expect(queueControl).toMatchObject({label: 'View full queue', custom_id: 'muse-session:session-id:queue:0', disabled: false});
-      const nextPage = buildQueueMessage(session, player, 1, pageSize);
-      expect(nextPage.embeds[0].data.description).toContain(`Track ${(pageSize ?? 10) + 1}`);
-      expect(nextPage.components[0].components.map(button => button.label)).toEqual(['Previous page', 'Next page']);
-    } else {
-      expect(queueControl).toBeUndefined();
-    }
-
-    expect(payload.components[0].components.map(button => button.label)).toEqual(['Previous', '−10s', 'Pause', '+10s', 'Next']);
-    expect(controls.find(button => button.label === 'Shuffle')?.disabled).toBe(upcoming === 0);
-  });
-
-  it.each([false, true])('keeps seek and shuffle on the card and disables unavailable actions for live streams: %s', isLive => {
-    const track = {...makeTrack('https://music.example/current'), title: 'Current song', isLive};
-    const session = makeSession([track]);
-    const payload = buildSessionMessage(session, makePlayer([track], {canGoForward: () => false}));
-    const controls = payload.components.flatMap(row => row.components);
-    const control = (action: string) => controls.find(button => button.custom_id.includes(`:${action}:`))!;
-
-    expect(payload.components.map(row => row.components.length)).toEqual([5, 4, 5, 1]);
-    expect(control('previous').disabled).toBe(true);
-    expect(control('next').disabled).toBe(true);
-    expect(control('backward').disabled).toBe(isLive);
-    expect(control('forward').disabled).toBe(isLive);
-    expect(control('shuffle').disabled).toBe(true);
-    expect(control('stop')).toBeUndefined();
-    expect(controls.filter(button => button.style === ButtonStyle.Primary).map(button => button.label)).toEqual(['Pause']);
-    expect(controls.some(button => button.label === 'More')).toBe(false);
-
-    const withQueue = buildSessionMessage(session, makePlayer([track, track]));
-    expect(withQueue.components[1].components.find(button => button.label === 'Shuffle')?.disabled).toBe(false);
-  });
-
-  it('removes empty queue metadata when the last upcoming song starts, without changing the full queue view', () => {
-    const tracks = [makeTrack('https://music.example/current'), makeTrack('https://music.example/next')];
-    const session = makeSession(tracks);
-    const before = buildSessionMessage(session, makePlayer(tracks)).embeds[0].toJSON();
-    expect(before.fields?.map(field => field.name)).toEqual(['In queue', 'Total length']);
-
-    const lastSongPlayer = makePlayer([tracks[1]]);
-    const after = buildSessionMessage(session, lastSongPlayer).embeds[0].toJSON();
-    expect(after.fields ?? []).toEqual([]);
-    expect(after.description).not.toContain('**Up next:**');
-    expect(buildQueueEmbed(lastSongPlayer, 1, 10).toJSON().fields).toEqual([
-      {name: 'In queue', value: '-', inline: true},
-      {name: 'Total length', value: '-', inline: true},
-      {name: 'Page', value: '1 out of 1', inline: true},
-    ]);
+  it('stays short for radio and for the last song', () => {
+    const station = {...makeTrack('https://radio.example/live'), title: 'My FM', isLive: true, length: 0};
+    const embed = buildSessionMessage(makeSession([station]), makePlayer([station])).embeds[0].toJSON();
+    expect(embed.description!.split('\n').slice(1)).toEqual(['Artist · added by <@listener>', '', '🔴 Live']);
+    expect(embed.footer).toBeUndefined();
   });
 
   it.each([STATUS.PLAYING, STATUS.PAUSED])('hides history and continuations while %s, even after a long session', status => {
@@ -280,7 +193,7 @@ describe('classic live player', () => {
     const idle = buildSessionMessages(session, makePlayer([], {getCurrent: () => null}));
     expect(idle).toHaveLength(1);
     expect(idle[0].embeds[0].data).toMatchObject({description: '🎵 Started playing **[Track 125 by Artist](https://music.example/124)**', footer: {text: 'Queue finished · 125 songs'}});
-    expect(buildSessionMessages(session, player)[0].embeds[0].data.title).toContain('Now Playing');
+    expect(buildSessionMessages(session, player)[0].embeds[0].data.author?.name).toBe('Now playing');
     session.endedAt = new Date('2026-10-24T14:00:00Z');
     expect(buildSessionMessages(session, player)[0].embeds[0].data.footer?.text).toBe('Session over · 125 songs');
   });

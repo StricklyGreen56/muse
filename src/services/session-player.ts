@@ -1,4 +1,4 @@
-import {ChannelType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Client, type GuildTextBasedChannel, type Message} from 'discord.js';
+import {ChannelType, EmbedBuilder, escapeMarkdown, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Client, type GuildTextBasedChannel, type Message} from 'discord.js';
 import {inject, injectable, optional} from 'inversify';
 import {Routes} from 'discord-api-types/v10';
 import {TYPES} from '../types.js';
@@ -17,6 +17,29 @@ import {buildHistoryMessages, buildMoreMessage, buildQueueMessage, buildReceiptL
 
 // SUPPRESS_NOTIFICATIONS: a card per song shouldn't ping anyone. This discord.js has no name for it yet.
 const SILENT = 4096 as never;
+
+/** "X added" says nothing the card doesn't once X is what's playing. Replies with a note in brackets are kept. */
+const isRedundant = ({content}: Message, player: Player) => {
+  const current = player.getCurrent();
+  const start = `**${escapeMarkdown(current?.title ?? '')}** added`;
+  return Boolean(current) && content.startsWith(start) && !content.slice(start.length).includes('(')
+    && !player.getQueue().some(song => song.title === current!.title);
+};
+
+/** Radio stations bring their own logo links, and Discord refuses the whole card over one it doesn't like. Try again without it. */
+const withArtFallback = async <P extends {embeds: EmbedBuilder[]}, T>(payload: P, publish: (payload: P) => Promise<T>): Promise<T> => {
+  try {
+    return await publish(payload);
+  } catch (error: unknown) {
+    const isRefused = Boolean(error && typeof error === 'object' && 'code' in error && error.code === 50035);
+    if (!isRefused || !payload.embeds.some(embed => embed.data.thumbnail)) {
+      throw error;
+    }
+
+    console.warn(`Discord refused a player card, trying without its picture: ${(error as Error).message}`);
+    return publish({...payload, embeds: payload.embeds.map(embed => new EmbedBuilder({...embed.data, thumbnail: undefined}))});
+  }
+};
 
 const isMissingMessage = (error: unknown): boolean => Boolean(error && typeof error === 'object' && 'code' in error && error.code === 10008);
 const playbackCommands: Record<string, string> = {
@@ -59,7 +82,6 @@ export default class SessionPlayer {
     // Pin this request before waiting for another publication or database write.
     // A Stop or new session must not erase the captured session's first recap.
     return this.serialize(this.publications, player.guildId, async () => {
-      const {defaultQueuePageSize} = await getGuildSettings(player.guildId);
       await controller.flush();
       let session = await this.capturedSession(player, captured.id);
       const originalChannelId = session.channelId ?? captured.channelId;
@@ -82,7 +104,7 @@ export default class SessionPlayer {
 
       session = await this.capturedSession(player, captured.id);
       if (!card) {
-        card = await originalChannel.send(buildSessionMessage(session, session.endedAt ? undefined : player, defaultQueuePageSize));
+        card = await withArtFallback(buildSessionMessage(session, session.endedAt ? undefined : player), async payload => originalChannel.send(payload));
         // Persist a late card on its captured record, never on a newer session.
         if (controller.snapshot()?.id !== captured.id) {
           await this.archivePublication(player, captured.id, card, originalChannel);
@@ -103,8 +125,8 @@ export default class SessionPlayer {
         return `https://discord.com/channels/${player.guildId}/${card.channelId}/${card.id}`;
       }
 
-      this.installUpdater(player, originalChannel, card, {sessionId: captured.id, queuePageSize: defaultQueuePageSize});
-      await this.historyPublisher.publish(originalChannel, bound, buildSessionMessages(bound, player, defaultQueuePageSize).slice(1), {force: true});
+      this.installUpdater(player, originalChannel, card, captured.id);
+      await this.historyPublisher.publish(originalChannel, bound, buildSessionMessages(bound, player).slice(1), {force: true});
       player.refreshPlayingMessage();
       return `https://discord.com/channels/${player.guildId}/${card.channelId}/${card.id}`;
     });
@@ -138,13 +160,12 @@ export default class SessionPlayer {
       // A request elsewhere may have its own receipt, but never moves history.
       if (!this.canMoveToReceipt(session, card)) {
         if (card.channelId === session.channelId && card.id !== session.messageId) {
-          await card.edit(buildReceiptLine(card.content)).catch(() => undefined);
+          await (isRedundant(card, player) ? card.delete() : card.edit(buildReceiptLine(card.content))).catch(() => undefined);
         }
 
         return;
       }
 
-      const {defaultQueuePageSize} = await getGuildSettings(player.guildId);
       let previous: Message | undefined;
       if (session.messageId) {
         try {
@@ -161,22 +182,23 @@ export default class SessionPlayer {
       let rendered: ListeningSessionRecord;
       try {
         session = await this.capturedSession(player, captured.id);
-        const payload = buildSessionMessage(session, session.endedAt ? undefined : player, defaultQueuePageSize);
+        const payload = buildSessionMessage(session, session.endedAt ? undefined : player);
         // First prove the new message is editable without enabling its controls.
-        await card.edit({...payload, content: undefined, components: []});
+        await withArtFallback(payload, async safe => card.edit({...safe, content: undefined, components: []}));
         if (previous) {
           await previous.edit(previous.content ? clear : {components: []});
         }
 
         await this.bindCapturedMessage(player, captured.id, channel.id, card.id);
         if (controller.snapshot()?.id === captured.id) {
-          this.installUpdater(player, channel, card, {sessionId: captured.id, queuePageSize: defaultQueuePageSize});
+          this.installUpdater(player, channel, card, captured.id);
         }
 
         rendered = await this.capturedSession(player, captured.id);
-        await card.edit({...buildSessionMessage(rendered, rendered.endedAt ? undefined : player, defaultQueuePageSize), content: undefined});
+        await withArtFallback(buildSessionMessage(rendered, rendered.endedAt ? undefined : player), async safe =>
+          card.edit({...safe, content: isRedundant(card, player) ? '' : undefined}));
       } catch (error) {
-        await this.restorePublication(player, channel, {card, previous, previousId, captured, queuePageSize: defaultQueuePageSize});
+        await this.restorePublication(player, channel, {card, previous, previousId, captured});
         throw error;
       }
 
@@ -193,7 +215,7 @@ export default class SessionPlayer {
       }
 
       try {
-        await this.historyPublisher.publish(channel, rendered, buildSessionMessages(rendered, rendered.endedAt ? undefined : player, defaultQueuePageSize).slice(1), {force: true});
+        await this.historyPublisher.publish(channel, rendered, buildSessionMessages(rendered, rendered.endedAt ? undefined : player).slice(1), {force: true});
         if (rendered.endedAt) {
           await this.store.markRecovered(rendered.id);
           this.historyPublisher.forget(rendered.id);
@@ -422,8 +444,8 @@ export default class SessionPlayer {
       || BigInt(card.id) > BigInt(session.messageId));
   }
 
-  private async restorePublication(player: Player, channel: GuildTextBasedChannel, {card, previous, previousId, captured, queuePageSize}: {
-    card: Message; previous?: Message; previousId: string | null; captured: ListeningSessionRecord; queuePageSize: number;
+  private async restorePublication(player: Player, channel: GuildTextBasedChannel, {card, previous, previousId, captured}: {
+    card: Message; previous?: Message; previousId: string | null; captured: ListeningSessionRecord;
   }): Promise<void> {
     const load = async () => this.capturedSession(player, captured.id)
       .catch(async () => this.store.load(captured.id, player.guildId)).catch(() => undefined);
@@ -444,10 +466,10 @@ export default class SessionPlayer {
     if (retained) {
       const current = player.listeningSession?.snapshot();
       if (restored?.messageId === retained.id && current?.id === captured.id) {
-        this.installUpdater(player, channel, retained, {sessionId: captured.id, queuePageSize});
+        this.installUpdater(player, channel, retained, captured.id);
       }
 
-      const payload = buildSessionMessage(restored ?? captured, current?.id === captured.id ? player : undefined, queuePageSize);
+      const payload = buildSessionMessage(restored ?? captured, current?.id === captured.id ? player : undefined);
       await retained.edit({...payload, content: undefined}).catch(() => {
         if (current?.id === captured.id) {
           player.refreshPlayingMessage();
@@ -474,7 +496,6 @@ export default class SessionPlayer {
     await this.serialize(this.publications, player.guildId, async () => {
       const controller = player.listeningSession!;
       await controller.flush();
-      const {defaultQueuePageSize} = await getGuildSettings(player.guildId);
       const session = controller.snapshot();
       if (session?.id !== sessionId || session.endedAt || !session.messageId || !player.getCurrent()) {
         return;
@@ -485,7 +506,7 @@ export default class SessionPlayer {
         return;
       }
 
-      const card = await channel.send({...buildSessionMessage(session, player, defaultQueuePageSize), flags: SILENT});
+      const card = await withArtFallback(buildSessionMessage(session, player), async payload => channel.send({...payload, flags: SILENT}));
       try {
         if (controller.snapshot()?.id !== sessionId) {
           throw new Error('The session ended while its next card was being sent.');
@@ -497,7 +518,7 @@ export default class SessionPlayer {
         throw error;
       }
 
-      this.installUpdater(player, channel, card, {sessionId, queuePageSize: defaultQueuePageSize});
+      this.installUpdater(player, channel, card, sessionId);
       player.refreshPlayingMessage();
       await channel.messages.edit(session.messageId, buildStartedLines(finished));
     });
@@ -520,7 +541,7 @@ export default class SessionPlayer {
       && !card.flags.has(MessageFlags.Ephemeral) && /^\d+$/.test(card.id) && Boolean(card.content.trim());
   }
 
-  private installUpdater(player: Player, channel: GuildTextBasedChannel, card: Message, {sessionId, queuePageSize}: {sessionId: string; queuePageSize: number}): void {
+  private installUpdater(player: Player, channel: GuildTextBasedChannel, card: Message, sessionId: string): void {
     const controller = player.listeningSession!;
     this.lookUpCurrentSong(player);
     player.onSongStarted = () => {
@@ -538,9 +559,7 @@ export default class SessionPlayer {
         return;
       }
 
-      await this.publishMessages(card, channel, snapshot, {
-        player: current?.id === sessionId ? player : undefined, queuePageSize,
-      });
+      await this.publishMessages(card, channel, snapshot, current?.id === sessionId ? player : undefined);
     }), card.id, {keepAfterFinish: true, retryOnError: true});
   }
 
@@ -582,10 +601,10 @@ export default class SessionPlayer {
     }
   }
 
-  private async publishMessages(card: Message, channel: GuildTextBasedChannel, session: ListeningSessionRecord, {player, queuePageSize}: {player?: Player; queuePageSize?: number} = {}): Promise<void> {
-    const [first, ...history] = buildSessionMessages(session, player, queuePageSize);
+  private async publishMessages(card: Message, channel: GuildTextBasedChannel, session: ListeningSessionRecord, player?: Player): Promise<void> {
+    const [first, ...history] = buildSessionMessages(session, player);
     // Once it's over, the card is just the recap line; until then keep the "added" text above it.
-    await card.edit({...first, content: session.endedAt ? '' : undefined});
+    await withArtFallback(first, async safe => card.edit({...safe, content: session.endedAt ? '' : undefined}));
     await this.historyPublisher.publish(channel, {...session, channelId: card.channelId, messageId: card.id}, history, {force: Boolean(session.endedAt)});
     if (session.endedAt) {
       await this.store.markRecovered(session.id);

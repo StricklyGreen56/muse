@@ -1,5 +1,5 @@
 import getYouTubeID from 'get-youtube-id';
-import {EmbedBuilder} from 'discord.js';
+import {EmbedBuilder, escapeMarkdown} from 'discord.js';
 import type Player from '../services/player.js';
 import {MediaSource, STATUS, type QueuedSong} from '../services/player-types.js';
 import getProgressBar from './get-progress-bar.js';
@@ -7,7 +7,7 @@ import {prettyTime} from './time.js';
 import {truncate} from './string.js';
 import {describeEffects} from './audio-effects.js';
 import {isDiscordAttachment} from './discord-attachments.js';
-import {spotifyMatch} from './spotify-links.js';
+import {songName, spotifyMatch} from './spotify-links.js';
 
 const getMaxSongTitleLength = (title: string) => {
   // eslint-disable-next-line no-control-regex
@@ -98,6 +98,44 @@ export const buildPlayingMessageEmbed = (player: Player): EmbedBuilder => {
   }
 
   return message;
+};
+
+/** The shared card: what's on, how far in, who added it and what's next. */
+export const buildNowPlayingEmbed = (player: Player): EmbedBuilder => {
+  const song = player.getCurrent()!;
+  const isPlaying = player.status !== STATUS.PAUSED;
+  const {title, artist} = songName(song);
+  // The link belongs to the full title, so take it from there.
+  const url = /\]\((.+)\)$/.exec(getSongTitle(song))?.[1];
+  const name = escapeMarkdown(truncate(title, 200));
+  const position = player.getPosition();
+  const [next] = player.getQueue();
+  const waiting = player.queueSize();
+  const upNext = next && `Up next: **${escapeMarkdown(truncate(songName(next).title, 60))}**${waiting > 1 ? ` and ${waiting - 1} more` : ''}`;
+  const embed = new EmbedBuilder()
+    .setColor(isPlaying ? 0x1DB954 : 0x4E5058)
+    .setAuthor({name: isPlaying ? 'Now playing' : 'Paused'})
+    .setDescription([
+      `### ${url ? `[${name}](${url})` : name}`,
+      `${artist ? `${escapeMarkdown(truncate(artist, 100))} · ` : ''}added by <@${song.requestedBy}>`,
+      '',
+      song.isLive ? '🔴 Live' : `${getProgressBar(60, position / song.length)} \`${prettyTime(position)} / ${prettyTime(song.length)}\``,
+      ...(upNext ? ['', upNext] : []),
+    ].join('\n'));
+
+  const volume = player.getVolume();
+  const details = [
+    player.channelLabel,
+    player.loopCurrentSong ? '🔂 Song on repeat' : player.loopCurrentQueue ? '🔁 Queue on repeat' : '',
+    describeEffects(player.effects),
+    typeof volume === 'number' && volume !== 100 ? `Volume ${volume}%` : '',
+  ].filter(Boolean).join(' · ');
+  if (details) {
+    embed.setFooter({text: truncate(details, 500)});
+  }
+
+  const art = spotifyMatch(song)?.art ?? song.thumbnailUrl;
+  return art ? embed.setThumbnail(art) : embed;
 };
 
 export const buildQueueEmbed = (player: Player, page: number, pageSize: number): EmbedBuilder => {

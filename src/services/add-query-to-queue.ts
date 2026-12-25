@@ -172,17 +172,17 @@ export default class AddQueryToQueue {
     const responseContent = (publicationWarning = '') => {
       const suffix = `${didSkipCurrentTrack ? ' and current track skipped' : ''}${extraMsg}${publicationWarning}`;
       return newSongs.length === 1
-        ? formatSongReply(title, '➕ **', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue${suffix}`)
-        : formatSongReply(title, '➕ **', `** and ${newSongs.length - 1} other songs were added to the queue${suffix}`);
+        ? formatSongReply(title, '**', `** added to the${addToFrontOfQueue ? ' front of the' : ''} queue${suffix}`)
+        : formatSongReply(title, '**', `** and ${newSongs.length - 1} other songs were added to the queue${suffix}`);
     };
 
     const receipt = interaction.editReply({content: responseContent(), allowedMentions: {parse: []}});
     // Capture this session before the reply resolves, so a delayed Discord
     // response cannot move a later session's player onto an older request.
-    const publication = this.sessionPlayer.attachToReply(player, interaction.channel as GuildTextBasedChannel, receipt).then(() => '', () => {
+    const publication = this.sessionPlayer.attachToReply(player, interaction.channel as GuildTextBasedChannel, receipt).then(() => '', (error: unknown) => {
       // The tracks have already been added. A Discord/persistence failure must
       // not make the requester retry and accidentally enqueue them twice.
-      console.warn(`Could not publish the session player for guild ${guildId}.`);
+      console.warn(`Could not publish the session player for guild ${guildId}: ${error instanceof Error ? error.message : String(error)}`);
       return '\nThe player card could not be shown. Check my channel permissions, then use /now-playing.';
     });
 
@@ -262,14 +262,18 @@ export default class AddQueryToQueue {
       await player.play();
     }
 
+    if (!player.getCurrent()) {
+      throw new Error('that one won\'t play, try another');
+    }
+
     const title = escapeMarkdown(newSongs[0].title);
     const name = escapeMarkdown(await resolveName(guild, member.id));
     const content = newSongs.length === 1
-      ? formatSongReply(title, '➕ **', `** added${addToFrontOfQueue ? ' to the front' : ''} by ${name}`)
-      : formatSongReply(title, '➕ **', `** and ${newSongs.length - 1} other songs added by ${name}`);
+      ? formatSongReply(title, '**', `** added${addToFrontOfQueue ? ' to the front' : ''} by ${name}`)
+      : formatSongReply(title, '**', `** and ${newSongs.length - 1} other songs added by ${name}`);
     const receipt = channel.send({content, allowedMentions: {parse: []}});
-    await this.sessionPlayer.attachToReply(player, channel, receipt).catch(() => {
-      console.warn(`Could not publish the session player for guild ${guild.id}.`);
+    await this.sessionPlayer.attachToReply(player, channel, receipt).catch((error: unknown) => {
+      console.warn(`Could not publish the session player for guild ${guild.id}: ${error instanceof Error ? error.message : String(error)}`);
     });
 
     return {title: newSongs[0].title, count: newSongs.length};

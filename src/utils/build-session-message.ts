@@ -1,14 +1,13 @@
-import {aiMixReady} from '../services/ai-mix-ready.js';
 import {ButtonStyle, EmbedBuilder, escapeMarkdown} from 'discord.js';
 import type Player from '../services/player.js';
 import {MediaSource, STATUS} from '../services/player-types.js';
 import type {ListeningSessionEntry, ListeningSessionRecord} from '../services/listening-session.js';
-import {buildQueueEmbed} from './build-embed.js';
+import {buildNowPlayingEmbed, buildQueueEmbed} from './build-embed.js';
 import {truncate} from './string.js';
 import {isDiscordAttachment} from './discord-attachments.js';
-import {cleanArtistName, cleanTitle} from './lyrics.js';
-import {songIcon} from './song-icons.js';
-import {spotifyMatch} from './spotify-links.js';
+import {moreRows} from './more-menu.js';
+import {buttonIcon, songIcon} from './song-icons.js';
+import {songName, spotifyMatch} from './spotify-links.js';
 
 export const SESSION_BUTTON_PREFIX = 'muse-session:';
 const MAX_DESCRIPTION_LENGTH = 4096;
@@ -18,7 +17,7 @@ const CONTINUED_HISTORY_TITLE = 'Session history (continued)';
 
 export const sessionButtonId = (sessionId: string, action: string, page = 0): string => `${SESSION_BUTTON_PREFIX}${sessionId}:${action}:${page}`;
 
-type SessionButton = {type: 2; custom_id: string; label: string; style: 1 | 2 | 3 | 4; disabled: boolean};
+type SessionButton = {type: 2; custom_id: string; label?: string; emoji?: {id?: string; name: string}; style: 1 | 2 | 3 | 4; disabled: boolean};
 type SessionRow = {type: 1; components: SessionButton[]};
 
 const button = (session: ListeningSessionRecord, action: string, label: string, options: {page?: number; disabled?: boolean; style?: 1 | 2 | 3 | 4} = {}): SessionButton => ({
@@ -70,13 +69,10 @@ const trackLink = (track: Track, titleLimit = 120): string => {
 
 /** "Song by Artist", linked. YouTube titles that already read "Artist - Song" stay as they are. */
 const songAndArtist = (track: Track & {artist: string}): string => {
-  const match = spotifyMatch(track);
-  const title = match?.title ?? (cleanTitle(track.title) || track.title);
-  const artist = match?.artist ?? cleanArtistName(track.artist);
-  const isNamed = artist && !/^https?:/.test(artist) && !isDiscordAttachment(track.url) && (match ?? !/\s[-–—]\s/.test(title));
+  const {title, artist} = songName(track);
   // The link belongs to the original title, so work it out from that.
   const url = /\]\((.+)\)$/.exec(trackLink(track))?.[1];
-  const name = escapeMarkdown(truncate(`${truncate(title.replace(/[\r\n\t]/g, ' '), 120)}${isNamed ? ` by ${truncate(artist, 60)}` : ''}`, 190));
+  const name = escapeMarkdown(truncate(`${truncate(title, 120)}${artist ? ` by ${truncate(artist, 60)}` : ''}`, 190));
   return url ? `[${name}](${url})` : name;
 };
 
@@ -152,55 +148,31 @@ const buildRecap = (session: ListeningSessionRecord): SessionMessagePayload => {
   const state = session.endedAt ? 'Session over' : 'Queue finished';
   return message(
     lineEmbed(last ? startedLine(last) : 'No songs played.').setFooter({text: `${state} · ${count} song${count === 1 ? '' : 's'}`}),
-    count > 0 ? [row(button(session, 'history', '📜 Songs played'))] : [],
+    count > 0 ? [row(button(session, 'history', 'Songs played'))] : [],
   );
 };
 
-export const buildSessionMessages = (session: ListeningSessionRecord, player?: Player, queuePageSize = 10): SessionMessagePayload[] => {
-  const active = !session.endedAt && player !== undefined;
-  const current = active ? player.getCurrent() : null;
-  const components: SessionRow[] = [];
-
-  if (current && player) {
-    components.push(row(
-      button(session, 'previous', 'Previous', {disabled: !player.canGoBack()}),
-      button(session, 'backward', '−10s', {disabled: current.isLive}),
-      button(session, player.status === STATUS.PAUSED ? 'resume' : 'pause', player.status === STATUS.PAUSED ? 'Resume' : 'Pause', {style: ButtonStyle.Primary}),
-      button(session, 'forward', '+10s', {disabled: current.isLive}),
-      button(session, 'next', 'Next', {disabled: !player.canGoForward(1)}),
-    ));
-    components.push(row(
-      ...(player.queueSize() > queuePageSize ? [button(session, 'queue', 'View full queue')] : []),
-      button(session, 'shuffle', 'Shuffle', {disabled: player.isQueueEmpty()}),
-      // Open private panels from the shared card (handled by /remove and /history).
-      panelButton('rm:open:panel', '🗑️ Remove songs', player.isQueueEmpty()),
-      panelButton('hist:open:songs', '📜 History'),
-      panelButton('hist:open:stats', '📊 Stats'),
-    ));
-    components.push(row(
-      panelButton('vote:skip', '🗳️ Vote skip'),
-      panelButton('swap:open', '🔁 Wrong version?', current.isLive),
-      panelButton('pl:save:current', '➕ Save song'),
-      panelButton('fx:open', '🎛️ Sound'),
-      panelButton('radio:open', '📻 Radio'),
-    ));
-    components.push(row(
-      panelButton('lyr:open', '🎤 Lyrics', current.isLive),
-      ...(aiMixReady() ? [panelButton('mix:open', '✨ AI Mix')] : []),
-    ));
-  }
-
-  if (current && player) {
-    const embed = buildQueueEmbed(player, 1, queuePageSize);
-    // Pagination belongs to the full queue view; an empty preview needs no summary.
-    embed.setFields(player.isQueueEmpty() ? [] : (embed.data.fields ?? []).filter(field => field.name !== 'Page'));
-    return [message(embed, components)];
-  }
-
-  return [buildRecap(session)];
+const iconButton = (session: ListeningSessionRecord, action: 'previous' | 'pause' | 'play' | 'next', options: {disabled?: boolean; style?: 1 | 2} = {}): SessionButton => {
+  const {label, ...rest} = button(session, action === 'play' ? 'resume' : action, '', options);
+  return {...rest, emoji: buttonIcon(action)};
 };
 
-export const buildSessionMessage = (session: ListeningSessionRecord, player?: Player, queuePageSize = 10): SessionMessagePayload => buildSessionMessages(session, player, queuePageSize)[0];
+/** One small card with the few controls everyone needs; the rest is under More. */
+export const buildSessionMessages = (session: ListeningSessionRecord, player?: Player): SessionMessagePayload[] => {
+  if (session.endedAt || !player?.getCurrent()) {
+    return [buildRecap(session)];
+  }
+
+  return [message(buildNowPlayingEmbed(player), [row(
+    iconButton(session, 'previous', {disabled: !player.canGoBack()}),
+    iconButton(session, player.status === STATUS.PAUSED ? 'play' : 'pause', {style: ButtonStyle.Primary}),
+    iconButton(session, 'next', {disabled: !player.canGoForward(1)}),
+    panelButton('pnl:play', 'Add song'),
+    button(session, 'more', 'More'),
+  )])];
+};
+
+export const buildSessionMessage = (session: ListeningSessionRecord, player?: Player): SessionMessagePayload => buildSessionMessages(session, player)[0];
 
 const pagination = (session: ListeningSessionRecord, action: string, page: number, pages: number) => row(
   button(session, action, 'Previous page', {page: page - 1, disabled: page === 0}),
@@ -218,14 +190,23 @@ export const buildQueueMessage = (session: ListeningSessionRecord, player: Playe
   return message(embed, pages > 1 ? [pagination(session, 'queue', page, pages)] : []);
 };
 
+/** Everything that isn't on the card, only for whoever pressed More. */
 export const buildMoreMessage = (session: ListeningSessionRecord, player: Player) => {
-  const current = player.getCurrent();
-  const seekDisabled = !current || current.isLive;
-  const embed = new EmbedBuilder().setColor(0x365c65).setTitle('Playback controls')
-    .setDescription('Playback controls are available to listeners in the bot\'s voice channel.');
-  return message(embed, [row(
-    button(session, 'backward', 'Back 10 seconds', {disabled: seekDisabled}),
-    button(session, 'forward', 'Forward 10 seconds', {disabled: seekDisabled}),
-    button(session, 'shuffle', 'Shuffle', {disabled: player.isQueueEmpty()}),
-  )]);
+  const isLive = player.getCurrent()?.isLive ?? true;
+  return message(lineEmbed('Only you can see this.'), [
+    row(
+      panelButton('lyr:open', 'Lyrics', isLive),
+      panelButton('vote:skip', 'Vote skip'),
+      panelButton('swap:open', 'Wrong version?', isLive),
+      panelButton('pl:save:current', 'Save song'),
+    ),
+    row(
+      button(session, 'queue', 'Queue'),
+      button(session, 'shuffle', 'Shuffle', {disabled: player.isQueueEmpty()}),
+      panelButton('rm:open:panel', 'Remove songs', player.isQueueEmpty()),
+      button(session, 'backward', '−10s', {disabled: isLive}),
+      button(session, 'forward', '+10s', {disabled: isLive}),
+    ),
+    ...moreRows() as SessionRow[],
+  ]);
 };

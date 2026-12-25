@@ -142,7 +142,7 @@ export default class SpotifyCatalog {
       const exact = byArtist.filter(track => sameName(track.name, title));
       const close = exact.length > 0 ? exact : byArtist.filter(track => sameName(base(track.name), base(title)));
       const match = close.find(track => track.explicit) ?? close[0];
-      return match ? toTrack(match, match.album) : null;
+      return match ? {...toTrack(match, match.album), art: pickImage(match.album?.images)} : null;
     });
   }
 
